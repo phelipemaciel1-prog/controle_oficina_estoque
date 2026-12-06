@@ -20,6 +20,7 @@ export type PermissionKey =
   | 'export_reports'
   | 'print_reports'
   | 'view_oficina'
+  | 'view_audit'
   | 'create_os'
   | 'edit_os'
   | 'conclude_os'
@@ -49,6 +50,7 @@ export const ALL_PERMISSIONS: PermissionKey[] = [
   'export_reports',
   'print_reports',
   'view_oficina',
+  'view_audit',
   'create_os',
   'edit_os',
   'conclude_os',
@@ -81,6 +83,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     'export_reports',
     'print_reports',
     'view_oficina',
+    'view_audit',
     'create_os',
     'edit_os',
     'conclude_os',
@@ -158,11 +161,15 @@ export function generateSessionToken(): string {
 
 export function resolveEffectivePermissions(role: UserRole, customJson?: string | null): PermissionKey[] {
   const base = ROLE_DEFAULT_PERMISSIONS[role] || ROLE_DEFAULT_PERMISSIONS.CONSULTA;
+  if (role === 'AUDITOR') return [];
   if (!customJson) return [...base];
   try {
     const parsed = JSON.parse(customJson);
     if (Array.isArray(parsed)) {
-      return parsed.filter((p): p is PermissionKey => ALL_PERMISSIONS.includes(p));
+      const resolved = parsed.filter((p): p is PermissionKey => ALL_PERMISSIONS.includes(p));
+      return role === 'SUPERVISOR'
+        ? [...new Set([...base, ...resolved])]
+        : resolved;
     }
   } catch {
     // Fallback to role defaults

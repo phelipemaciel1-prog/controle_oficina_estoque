@@ -26,8 +26,11 @@ import {
   resolveEffectivePermissions,
   ROLE_DEFAULT_PERMISSIONS,
   type UserRole,
+  type PermissionKey,
   verifyPassword,
 } from './server/auth.ts';
+import { getWorkshopOrderRgs, normalizeOrderRgForLookup } from './src/oficina/utils/orderIntegration.ts';
+import type { ServiceOrder } from './src/oficina/types.ts';
 import {
   createFullBackup,
   createSyncSnapshotBackup,
@@ -229,8 +232,12 @@ app.use('/api', (req, res, next) => {
 });
 
 function requireAuditAccess(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) {
-  if (!req.user || !['ADMINISTRADOR', 'SUPERVISOR', 'AUDITOR'].includes(req.user.role)) {
-    res.status(403).json({ error: 'Acesso restrito ao Auditor, Supervisor ou Administrador.' });
+  if (
+    !req.user ||
+    (!['ADMINISTRADOR', 'SUPERVISOR', 'AUDITOR'].includes(req.user.role) &&
+      !req.user.permissions.includes('view_audit'))
+  ) {
+    res.status(403).json({ error: 'Permissão insuficiente para acessar Auditoria Campo.' });
     return;
   }
   next();
@@ -568,6 +575,32 @@ app.get('/api/equipments', authenticateMiddleware, requirePermission('view_stock
     const offset = (page - 1) * pageSize;
     items = db.prepare(`${itemsQuery} LIMIT ? OFFSET ?`).all(...params, pageSize, offset);
   }
+  let workshopScanError = '';
+  let workshopOrderRgs = new Set<string>();
+  try {
+    const state = db
+      .prepare("SELECT value_json FROM oficina_state WHERE key = 'orders'")
+      .get() as { value_json: string } | undefined;
+    if (state) {
+      const orders: unknown = JSON.parse(state.value_json);
+      if (!Array.isArray(orders)) {
+        throw new Error('A lista de OS da Oficina não é válida.');
+      }
+      const validOrders = orders.filter(
+        (order): order is ServiceOrder =>
+          typeof order === 'object' && order !== null && !Array.isArray(order)
+      );
+      workshopOrderRgs = getWorkshopOrderRgs(validOrders);
+    }
+  } catch (error) {
+    workshopScanError = `Não foi possível verificar as OS da Oficina: ${
+      error instanceof Error ? error.message : 'erro desconhecido'
+    }`;
+  }
+  items = (items as Array<Record<string, unknown>>).map((item) => ({
+    ...item,
+    in_workshop: workshopOrderRgs.has(normalizeOrderRgForLookup(String(item.rg || ''))),
+  }));
 
   // Build non-status WHERE clause so status KPI cards match active search/CDD/condition/brand/tag/scrap/fiscal filters
   const nonStatusWhereParts: string[] = ['e.is_active = 1'];
@@ -642,6 +675,7 @@ app.get('/api/equipments', authenticateMiddleware, requirePermission('view_stock
 
   res.json({
     items,
+    workshopScanError,
     total: totalRow.total,
     page,
     pageSize,
@@ -2630,6 +2664,15 @@ app.post('/api/users', authenticateMiddleware, requirePermission('manage_users')
     res.status(400).json({ error: 'Informe usuário, nome completo e senha com ao menos 4 caracteres.' });
     return;
   }
+  const requestedRole = String(role || 'OPERADOR');
+  if (!Object.keys(ROLE_DEFAULT_PERMISSIONS).includes(requestedRole)) {
+    res.status(400).json({ error: 'Perfil de usuário inválido.' });
+    return;
+  }
+  if (requestedRole === 'ADMINISTRADOR' && req.user!.role !== 'ADMINISTRADOR') {
+    res.status(403).json({ error: 'Somente um Administrador pode criar outro Administrador.' });
+    return;
+  }
 
   const db = getDb();
   const exists = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(username.trim());
@@ -2639,6 +2682,15 @@ app.post('/api/users', authenticateMiddleware, requirePermission('manage_users')
   }
 
   const now = new Date().toISOString();
+  const safePermissions: PermissionKey[] | null =
+    requestedRole === 'AUDITOR'
+      ? []
+      : Array.isArray(permissions)
+        ? permissions.filter(
+            (permission): permission is PermissionKey =>
+              ALL_PERMISSIONS.includes(permission as PermissionKey)
+          )
+        : null;
   const info = db
     .prepare(`
       INSERT INTO users (username, full_name, password_hash, role, permissions_json, is_active, created_at, updated_at)
@@ -2648,8 +2700,8 @@ app.post('/api/users', authenticateMiddleware, requirePermission('manage_users')
       username.trim(),
       full_name.trim(),
       hashPassword(password),
-      role || 'OPERADOR',
-      Array.isArray(permissions) ? JSON.stringify(permissions) : null,
+      requestedRole,
+      safePermissions === null ? null : JSON.stringify(safePermissions),
       now,
       now
     );
@@ -2721,6 +2773,10 @@ app.put('/api/users/:id', authenticateMiddleware, requirePermission('manage_user
     res.status(403).json({ error: 'Apenas Administradores podem atribuir o perfil Administrador.' });
     return;
   }
+  if (role && !Object.keys(ROLE_DEFAULT_PERMISSIONS).includes(role)) {
+    res.status(400).json({ error: 'Perfil de usuário inválido.' });
+    return;
+  }
 
   const now = new Date().toISOString();
 
@@ -2739,9 +2795,21 @@ app.put('/api/users/:id', authenticateMiddleware, requirePermission('manage_user
     sets.push('role = ?');
     params.push(role);
   }
-  if (permissions !== undefined) {
+  if (role === 'AUDITOR') {
     sets.push('permissions_json = ?');
-    params.push(Array.isArray(permissions) ? JSON.stringify(permissions) : null);
+    params.push(JSON.stringify([]));
+  } else if (permissions !== undefined) {
+    sets.push('permissions_json = ?');
+    params.push(
+      Array.isArray(permissions)
+        ? JSON.stringify(
+            permissions.filter(
+              (permission): permission is PermissionKey =>
+                ALL_PERMISSIONS.includes(permission as PermissionKey)
+            )
+          )
+        : null
+    );
   }
   if (is_active !== undefined) {
     sets.push('is_active = ?');

@@ -110,6 +110,7 @@ const PERMISSION_META: Array<{ key: PermissionKey; label: string; group: string 
   { key: 'print_reports', label: 'Imprimir e gerar PDFs / etiquetas', group: 'Fiscal, Sucata & Relatórios' },
 
   { key: 'view_oficina', label: 'Visualizar módulo Oficina (OS)', group: 'Oficina (OS)' },
+  { key: 'view_audit', label: 'Visualizar módulo Auditoria Campo', group: 'Auditoria Campo' },
   { key: 'create_os', label: 'Abrir novas Ordens de Serviço (OS)', group: 'Oficina (OS)' },
   { key: 'edit_os', label: 'Editar OS, anexos e parecer técnico', group: 'Oficina (OS)' },
   { key: 'conclude_os', label: 'Concluir Ordens de Serviço', group: 'Oficina (OS)' },
@@ -143,6 +144,7 @@ const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     'export_reports',
     'print_reports',
     'view_oficina',
+    'view_audit',
     'create_os',
     'edit_os',
     'conclude_os',
@@ -264,7 +266,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   const [tunnelFixedUrlInput, setTunnelFixedUrlInput] = useState('');
 
   // System Updates (Admin only)
-  const [currentVersion, setCurrentVersion] = useState('2.8.4');
+  const [currentVersion, setCurrentVersion] = useState('2.8.5');
   const [dataDirectory, setDataDirectory] = useState('C:\\TEC_Dados');
   const [updatesHistory, setUpdatesHistory] = useState<SystemUpdateEntry[]>([]);
   const [updateFile, setUpdateFile] = useState<File | null>(null);
@@ -361,7 +363,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
           dataDirectory: string;
           updates: SystemUpdateEntry[];
         }>('/api/system/updates');
-        setCurrentVersion(updRes.currentVersion || '2.8.4');
+        setCurrentVersion(updRes.currentVersion || '2.8.5');
         setDataDirectory(updRes.dataDirectory || 'C:\\TEC_Dados');
         setUpdatesHistory(updRes.updates || []);
       } catch {
@@ -482,7 +484,10 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
     try {
       await apiFetch('/api/users', {
         method: 'POST',
-        body: JSON.stringify({ ...newUser, permissions: newUserPermissions }),
+        body: JSON.stringify({
+          ...newUser,
+          permissions: newUser.role === 'AUDITOR' ? [] : newUserPermissions,
+        }),
       });
       setNewUser({ username: '', full_name: '', password: '', role: 'OPERADOR' });
       setNewUserPermissions([...(roleDefaultsMap.OPERADOR || DEFAULT_ROLE_PERMISSIONS.OPERADOR)]);
@@ -496,6 +501,11 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
 
   const handleNewUserRoleChange = (nextRole: UserRole) => {
     setNewUser((p) => ({ ...p, role: nextRole }));
+    if (nextRole === 'AUDITOR') {
+      setNewUserPermissions([]);
+      setNewPermsCustomized(false);
+      return;
+    }
     if (!newPermsCustomized) {
       setNewUserPermissions([...(roleDefaultsMap[nextRole] || DEFAULT_ROLE_PERMISSIONS[nextRole])]);
     }
@@ -525,6 +535,14 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
     }));
   };
 
+  const handleEditUserRoleChange = (nextRole: UserRole) => {
+    setEditUserForm((prev) => ({
+      ...prev,
+      role: nextRole,
+      permissions: nextRole === 'AUDITOR' ? [] : prev.permissions,
+    }));
+  };
+
   const handleSaveEditUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editUserTarget) return;
@@ -540,7 +558,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
         body: JSON.stringify({
           full_name: editUserForm.full_name.trim(),
           role: editUserForm.role,
-          permissions: editUserForm.permissions,
+          permissions: editUserForm.role === 'AUDITOR' ? [] : editUserForm.permissions,
         }),
       });
       setSaveFeedback(
@@ -1467,6 +1485,11 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
 
                   {/* Seleção individual de autorizações na criação */}
                   <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                    {newUser.role === 'AUDITOR' && (
+                      <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2 text-xs text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/30 dark:text-indigo-200">
+                        O perfil AUDITOR acessa exclusivamente o módulo Auditoria Campo. As demais autorizações ficam bloqueadas.
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
@@ -1479,6 +1502,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                       <div className="flex flex-wrap gap-1.5">
                         <button
                           type="button"
+                          disabled={newUser.role === 'AUDITOR'}
                           onClick={() => {
                             setNewPermsCustomized(false);
                             setNewUserPermissions([
@@ -1491,6 +1515,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={newUser.role === 'AUDITOR'}
                           onClick={() => {
                             setNewPermsCustomized(true);
                             setNewUserPermissions(PERMISSION_META.map((p) => p.key));
@@ -1501,6 +1526,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={newUser.role === 'AUDITOR'}
                           onClick={() => {
                             setNewPermsCustomized(true);
                             setNewUserPermissions([]);
@@ -1529,6 +1555,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                                 type="checkbox"
                                 checked={checked}
                                 onChange={() => toggleNewUserPerm(perm.key)}
+                                disabled={newUser.role === 'AUDITOR'}
                                 className="mt-0.5 rounded accent-blue-600"
                               />
                               <span className="leading-tight">
@@ -2535,7 +2562,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                 <label className="block font-medium mb-1">Perfil Base</label>
                 <select
                   value={editUserForm.role}
-                  onChange={(e) => setEditUserForm((p) => ({ ...p, role: e.target.value as UserRole }))}
+                  onChange={(e) => handleEditUserRoleChange(e.target.value as UserRole)}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 >
                   <option value="OPERADOR">OPERADOR</option>
@@ -2549,6 +2576,11 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
             </div>
 
             <div className="space-y-2 text-xs">
+              {editUserForm.role === 'AUDITOR' && (
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2 text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/30 dark:text-indigo-200">
+                  O perfil AUDITOR acessa exclusivamente o módulo Auditoria Campo. As demais autorizações ficam bloqueadas.
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-700 dark:text-slate-200">
                   Selecione as autorizações uma por uma:
@@ -2556,6 +2588,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
+                    disabled={editUserForm.role === 'AUDITOR'}
                     onClick={() =>
                       setEditUserForm((p) => ({
                         ...p,
@@ -2568,6 +2601,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={editUserForm.role === 'AUDITOR'}
                     onClick={() =>
                       setEditUserForm((p) => ({ ...p, permissions: PERMISSION_META.map((m) => m.key) }))
                     }
@@ -2577,6 +2611,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={editUserForm.role === 'AUDITOR'}
                     onClick={() => setEditUserForm((p) => ({ ...p, permissions: [] }))}
                     className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
                   >
@@ -2601,6 +2636,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleEditUserPerm(perm.key)}
+                        disabled={editUserForm.role === 'AUDITOR'}
                         className="mt-0.5 rounded accent-indigo-600"
                       />
                       <span className="leading-tight">

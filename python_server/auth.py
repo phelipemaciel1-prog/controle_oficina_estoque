@@ -22,6 +22,7 @@ ALL_PERMISSIONS: List[str] = [
     "export_reports",
     "print_reports",
     "view_oficina",
+    "view_audit",
     "create_os",
     "edit_os",
     "conclude_os",
@@ -54,6 +55,7 @@ ROLE_DEFAULT_PERMISSIONS = {
         "export_reports",
         "print_reports",
         "view_oficina",
+        "view_audit",
         "create_os",
         "edit_os",
         "conclude_os",
@@ -115,12 +117,17 @@ def generate_token() -> str:
 
 def resolve_permissions(role: str, permissions_json: str | None) -> List[str]:
     base = ROLE_DEFAULT_PERMISSIONS.get(role, ROLE_DEFAULT_PERMISSIONS["CONSULTA"])
+    if role == "AUDITOR":
+        return []
     if not permissions_json:
         return list(base)
     try:
         parsed = json.loads(permissions_json)
         if isinstance(parsed, list):
-            return [p for p in parsed if p in ALL_PERMISSIONS]
+            resolved = [p for p in parsed if p in ALL_PERMISSIONS]
+            if role == "SUPERVISOR":
+                return list(dict.fromkeys([*base, *resolved]))
+            return resolved
     except Exception:
         pass
     return list(base)

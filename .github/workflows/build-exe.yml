@@ -46,6 +46,9 @@ jobs:
       - name: Testar modelo e autorização da Auditoria de Campo
         run: python -m unittest test_audit_store
         working-directory: python_server
+      - name: Testar sincronização de RGs da Oficina com o Estoque
+        run: python -m unittest test_workshop_markers
+        working-directory: python_server
 
       - name: Gerar ControleEstoqueTEC.exe com PyInstaller
         run: |

@@ -70,24 +70,25 @@ test('keeps an explicit in-progress workshop status visible despite a stale comp
   assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUÍDA' })), false);
 });
 
-test('marks RGs for any workshop order with a budget or reprocess number, including completed orders', () => {
+test('marks RGs for active workshop orders with a budget or reprocess number', () => {
   const marked = getWorkshopOrderRgs([
     order({ id: 'budget', rg: 'RG-100', osOrcamento: 'ORC-1', osReprocesso: '' }),
     order({ id: 'reprocess', rg: 'RG.200', osOrcamento: '', osReprocesso: 'REP-2' }),
     order({ id: 'no-number', rg: 'RG-300', osOrcamento: '', osReprocesso: '' }),
     order({ id: 'completed', rg: 'RG-400', osOrcamento: 'ORC-4', situacaoAtual: 'CONCLUÍDO', statusOS: '' }),
+    order({ id: 'reopened', rg: 'RG-500', osOrcamento: 'ORC-5', situacaoAtual: 'CONCLUÍDO', statusOS: 'EM EXECUÇÃO' }),
   ]);
 
-  assert.deepEqual([...marked], ['RG100', 'RG200', 'RG400']);
+  assert.deepEqual([...marked], ['RG100', 'RG200', 'RG500']);
 });
 
 test('recognizes imported accented OS headings when scanning existing workshop orders', () => {
   const importedOrder = normalizeOrderRecord(
-    { ID: 'imported', RG: 'RG-987', 'OS Orçamento': 'ORC-987' },
+    { ID: 'imported', RG: 'RG-987', 'OS Orçamento': 987 },
     0
   );
 
-  assert.equal(importedOrder.osOrcamento, 'ORC-987');
+  assert.equal(importedOrder.osOrcamento, '987');
   assert.deepEqual([...getWorkshopOrderRgs([importedOrder])], ['RG987']);
 });
 

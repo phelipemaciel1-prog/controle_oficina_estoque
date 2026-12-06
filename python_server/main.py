@@ -73,6 +73,7 @@ from audit_store import (
     save_config as save_audit_config,
     save_record as save_audit_record,
 )
+from workshop_markers import get_active_workshop_rg_set, normalize_rg_for_lookup
 
 import argparse
 
@@ -444,6 +445,22 @@ def list_equipments(
         offset = (max(1, page) - 1) * pageSize
         rows = [dict(r) for r in conn.execute(f"{base_sql} LIMIT ? OFFSET ?", [*params, pageSize, offset]).fetchall()]
 
+    workshop_scan_error = ""
+    workshop_rgs: Set[str] = set()
+    workshop_row = conn.execute(
+        "SELECT value_json FROM oficina_state WHERE key = 'orders'"
+    ).fetchone()
+    if workshop_row:
+        try:
+            workshop_orders = json.loads(workshop_row["value_json"])
+            if not isinstance(workshop_orders, list):
+                raise ValueError("A lista de OS da Oficina não é válida.")
+            workshop_rgs = get_active_workshop_rg_set(workshop_orders)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            workshop_scan_error = f"Não foi possível verificar as OS da Oficina: {exc}"
+    for equipment in rows:
+        equipment["in_workshop"] = normalize_rg_for_lookup(equipment.get("rg")) in workshop_rgs
+
     non_status_where = ["e.is_active = 1"]
     non_status_params: List[Any] = []
     if q.strip():
@@ -490,6 +507,7 @@ def list_equipments(
         "page": page,
         "pageSize": pageSize,
         "totalPages": max(1, (total + pageSize - 1) // pageSize),
+        "workshopScanError": workshop_scan_error,
         "summary": {
             "totalActive": total_active,
             "filteredTotal": filtered_total,
@@ -1980,19 +1998,29 @@ async def create_user(payload: Dict[str, Any], user: Dict[str, Any] = Depends(re
     uname = str(payload.get("username", "")).strip()
     fname = str(payload.get("full_name", "")).strip()
     pw = str(payload.get("password", ""))
+    role = payload.get("role", "OPERADOR")
     if not uname or not fname or len(pw) < 4:
         raise HTTPException(status_code=400, detail="Informe usuário, nome completo e senha com ao menos 4 caracteres.")
+    if not isinstance(role, str) or role not in ROLE_DEFAULT_PERMISSIONS:
+        raise HTTPException(status_code=400, detail="Perfil de usuário inválido.")
+    if role == "ADMINISTRADOR" and user["role"] != "ADMINISTRADOR":
+        raise HTTPException(status_code=403, detail="Somente um Administrador pode criar outro Administrador.")
     now = datetime.now(timezone.utc).isoformat()
     conn = get_connection()
     exists = conn.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", (uname,)).fetchone()
     if exists:
         conn.close()
         raise HTTPException(status_code=409, detail="Nome de usuário já cadastrado.")
-    perms = payload.get("permissions")
-    perms_json = json.dumps(perms) if isinstance(perms, list) else None
+    requested_perms = payload.get("permissions")
+    perms = [] if role == "AUDITOR" else (
+        [permission for permission in requested_perms if permission in ALL_PERMISSIONS]
+        if isinstance(requested_perms, list)
+        else None
+    )
+    perms_json = json.dumps(perms) if perms is not None else None
     cur = conn.execute(
         "INSERT INTO users (username, full_name, password_hash, role, permissions_json, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-        (uname, fname, hash_password(pw), payload.get("role", "OPERADOR"), perms_json, now, now),
+        (uname, fname, hash_password(pw), role, perms_json, now, now),
     )
     conn.commit()
     uid = cur.lastrowid
@@ -2049,13 +2077,21 @@ async def update_user(uid: int, payload: Dict[str, Any], user: Dict[str, Any] = 
     if isinstance(payload.get("full_name"), str) and payload["full_name"].strip():
         sets.append("full_name = ?")
         params.append(payload["full_name"].strip())
-    if payload.get("role"):
+    requested_role = payload.get("role")
+    if requested_role:
+        if not isinstance(requested_role, str) or requested_role not in ROLE_DEFAULT_PERMISSIONS:
+            conn.close()
+            raise HTTPException(status_code=400, detail="Perfil de usuário inválido.")
         sets.append("role = ?")
-        params.append(payload["role"])
-    if "permissions" in payload:
-        perms = payload["permissions"]
+        params.append(requested_role)
+    if requested_role == "AUDITOR":
         sets.append("permissions_json = ?")
-        params.append(json.dumps(perms) if isinstance(perms, list) else None)
+        params.append(json.dumps([]))
+    elif "permissions" in payload:
+        perms = payload["permissions"]
+        safe_perms = [permission for permission in perms if permission in ALL_PERMISSIONS] if isinstance(perms, list) else None
+        sets.append("permissions_json = ?")
+        params.append(json.dumps(safe_perms) if safe_perms is not None else None)
     if "is_active" in payload:
         sets.append("is_active = ?")
         params.append(1 if payload["is_active"] else 0)
@@ -2881,8 +2917,8 @@ async def rollback_system_update(uid: int, user: Dict[str, Any] = Depends(requir
 
 
 def require_audit_access(user: Dict[str, Any] = Depends(get_current_user)):
-    if user["role"] not in ("AUDITOR", "SUPERVISOR", "ADMINISTRADOR"):
-        raise HTTPException(status_code=403, detail="Acesso restrito ao Auditor, Supervisor ou Administrador.")
+    if user["role"] not in ("AUDITOR", "SUPERVISOR", "ADMINISTRADOR") and "view_audit" not in user["permissions"]:
+        raise HTTPException(status_code=403, detail="Permissão insuficiente para acessar Auditoria Campo.")
     return user
 
 

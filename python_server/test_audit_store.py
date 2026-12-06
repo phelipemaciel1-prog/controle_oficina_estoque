@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from audit_store import create_backup, get_config, list_records, move_directory, save_record
-from auth import ROLE_DEFAULT_PERMISSIONS, auditor_may_access_path, may_join_sync
+from auth import ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS, auditor_may_access_path, may_join_sync, resolve_permissions
 
 
 ROOT = Path(__file__).resolve().parent.parent / ".test-python-audit-data"
@@ -61,6 +61,16 @@ class AuditAuthorizationTests(unittest.TestCase):
         self.assertFalse(auditor_may_access_path("/api/audit-logs"))
         self.assertFalse(may_join_sync("AUDITOR"))
         self.assertTrue(may_join_sync("SUPERVISOR"))
+
+    def test_audit_module_can_be_granted_and_supervisor_keeps_module_access(self):
+        self.assertIn("view_audit", ALL_PERMISSIONS)
+        self.assertIn("view_audit", ROLE_DEFAULT_PERMISSIONS["SUPERVISOR"])
+        self.assertIn("view_audit", resolve_permissions("OPERADOR", '["view_audit"]'))
+        self.assertEqual(resolve_permissions("AUDITOR", '["view_stock","view_audit"]'), [])
+        supervisor_permissions = resolve_permissions("SUPERVISOR", '["view_stock"]')
+        self.assertIn("view_audit", supervisor_permissions)
+        self.assertIn("view_oficina", supervisor_permissions)
+        self.assertNotIn("manage_users", supervisor_permissions)
 
 
 if __name__ == "__main__":

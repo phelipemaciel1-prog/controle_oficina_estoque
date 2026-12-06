@@ -64,6 +64,7 @@ interface StockDashboardProps {
 
 interface EquipmentsResponse {
   items: Equipment[];
+  workshopScanError?: string;
   total: number;
   page: number;
   pageSize: number;
@@ -194,6 +195,9 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
       });
       const resp = await apiFetch<EquipmentsResponse>(`/api/equipments?${params.toString()}`);
       setData(resp);
+      if (resp.workshopScanError) {
+        setWorkshopOrdersError(resp.workshopScanError);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao carregar estoque.');
     } finally {
@@ -1169,7 +1173,7 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
                                   >
                                     {val}
                                   </button>
-                                  {workshopOrderRgs.has(normalizeOrderRgForLookup(eq.rg)) && (
+                                  {(eq.in_workshop || workshopOrderRgs.has(normalizeOrderRgForLookup(eq.rg))) && (
                                     <span
                                       role="img"
                                       aria-label="Equipamento em atendimento na Oficina"

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { auditorMayAccessPath, mayJoinSync } from './auth.ts';
+import { ALL_PERMISSIONS, auditorMayAccessPath, mayJoinSync, resolveEffectivePermissions, ROLE_DEFAULT_PERMISSIONS } from './auth.ts';
 import { createAuditBackup, getAuditConfig, listAuditRecords, moveAuditDirectory, saveAuditRecord } from './audit.ts';
 
 const root = path.resolve('.test-audit-data');
@@ -40,6 +40,17 @@ test('auditor authorization allows only identity and audit endpoints', () => {
   assert.equal(auditorMayAccessPath('/audit-logs'), false);
   assert.equal(mayJoinSync('AUDITOR'), false);
   assert.equal(mayJoinSync('SUPERVISOR'), true);
+});
+
+test('audit access is grantable while Auditor remains isolated and Supervisor has all modules', () => {
+  assert.equal(ALL_PERMISSIONS.includes('view_audit'), true);
+  assert.equal(ROLE_DEFAULT_PERMISSIONS.SUPERVISOR.includes('view_audit'), true);
+  assert.deepEqual(resolveEffectivePermissions('OPERADOR', '["view_audit"]'), ['view_audit']);
+  assert.deepEqual(resolveEffectivePermissions('AUDITOR', '["view_stock","view_audit"]'), []);
+  const supervisorPermissions = resolveEffectivePermissions('SUPERVISOR', '["view_stock"]');
+  assert.equal(supervisorPermissions.includes('view_audit'), true);
+  assert.equal(supervisorPermissions.includes('view_oficina'), true);
+  assert.equal(supervisorPermissions.includes('manage_users'), false);
 });
 
 test('changing audit directory copies data and leaves the source intact', () => {

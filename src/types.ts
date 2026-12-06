@@ -17,6 +17,7 @@ export type PermissionKey =
   | 'export_reports'
   | 'print_reports'
   | 'view_oficina'
+  | 'view_audit'
   | 'create_os'
   | 'edit_os'
   | 'conclude_os'
@@ -41,6 +42,7 @@ export interface AuthUser {
 export interface Equipment {
   id: number;
   rg: string;
+  in_workshop?: boolean;
   cdd: string;
   logomarca: string;
   modelo: string;

@@ -66,7 +66,12 @@ export function isWorkshopOrderOpen(order: ServiceOrder): boolean {
 
 export function getWorkshopOrderRgs(orders: ServiceOrder[]): Set<string> {
   const ordersWithNumber = orders.filter(
-    (order) => Boolean((order.osOrcamento || '').trim() || (order.osReprocesso || '').trim())
+    (order) =>
+      Boolean(
+        String(order.osOrcamento ?? '').trim() ||
+          String(order.osReprocesso ?? '').trim()
+      ) &&
+      isWorkshopOrderOpen(order)
   );
   return new Set(
     ordersWithNumber

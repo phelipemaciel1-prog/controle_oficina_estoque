@@ -320,7 +320,8 @@ export default function App() {
   const isAuditor = user.role === 'AUDITOR';
   const isTecnico = user.role === 'TECNICO';
   const isFullAccess = isAdmin || user.role === 'SUPERVISOR';
-  const hasPerm = (p: AuthUser['permissions'][number]) => isAdmin || user.permissions.includes(p);
+  const hasPerm = (p: AuthUser['permissions'][number]) =>
+    isFullAccess || user.permissions.includes(p);
 
   const allNavItems: Array<{
     id: NavTab;
@@ -328,8 +329,8 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
   }> = [
-    { id: 'estoque', label: 'Painel de Estoque', icon: LayoutDashboard, visible: !isTecnico && !isAuditor },
-    { id: 'auditoria', label: 'Auditoria Campo', icon: ClipboardList, visible: isAuditor || isFullAccess },
+    { id: 'estoque', label: 'Painel de Estoque', icon: LayoutDashboard, visible: !isTecnico && !isAuditor && hasPerm('view_stock') },
+    { id: 'auditoria', label: 'Auditoria Campo', icon: ClipboardList, visible: isAuditor || hasPerm('view_audit') },
     { id: 'oficina', label: 'Oficina (OS)', icon: Wrench, visible: !isAuditor && hasPerm('view_oficina') },
     {
       id: 'importar',
@@ -337,10 +338,10 @@ export default function App() {
       icon: FileSpreadsheet,
       visible: !isAuditor && !isTecnico && (hasPerm('import_logsmart') || hasPerm('approve_import')),
     },
-    { id: 'scanner', label: 'Scanner / OCR', icon: ScanBarcode, visible: !isTecnico && !isAuditor },
-    { id: 'inventario', label: 'Inventário', icon: ClipboardCheck, visible: !isTecnico && !isAuditor },
-    { id: 'sucatas', label: 'Sucatas & Fiscal', icon: Recycle, visible: !isTecnico && !isAuditor },
-    { id: 'saidas', label: 'Histórico de Saídas', icon: History, visible: !isTecnico && !isAuditor },
+    { id: 'scanner', label: 'Scanner / OCR', icon: ScanBarcode, visible: !isTecnico && !isAuditor && hasPerm('run_inventory') },
+    { id: 'inventario', label: 'Inventário', icon: ClipboardCheck, visible: !isTecnico && !isAuditor && hasPerm('run_inventory') },
+    { id: 'sucatas', label: 'Sucatas & Fiscal', icon: Recycle, visible: !isTecnico && !isAuditor && (hasPerm('manage_scrap') || hasPerm('manage_fiscal')) },
+    { id: 'saidas', label: 'Histórico de Saídas', icon: History, visible: !isTecnico && !isAuditor && hasPerm('record_exit') },
     {
       id: 'relatorios',
       label: 'Relatórios & PDF',
@@ -515,7 +516,7 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-3 sm:p-5 max-w-[1600px] w-full mx-auto">
-          {activeTab === 'estoque' && (
+          {activeTab === 'estoque' && hasPerm('view_stock') && !isAuditor && (
             <StockDashboard
               user={user}
               company={company}
@@ -534,7 +535,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'auditoria' && (isAuditor || isFullAccess) && <FieldAuditView user={user} />}
+          {activeTab === 'auditoria' && (isAuditor || hasPerm('view_audit')) && <FieldAuditView user={user} />}
 
           {activeTab === 'oficina' && hasPerm('view_oficina') && (
             <OficinaView
@@ -552,9 +553,9 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'importar' && <ImportView user={user} syncTrigger={syncTrigger} />}
+          {activeTab === 'importar' && !isAuditor && (hasPerm('import_logsmart') || hasPerm('approve_import')) && <ImportView user={user} syncTrigger={syncTrigger} />}
 
-          {activeTab === 'scanner' && (
+          {activeTab === 'scanner' && !isAuditor && hasPerm('run_inventory') && (
             <ScannerOcrView
               company={company}
               syncTrigger={syncTrigger}
@@ -569,7 +570,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'inventario' && (
+          {activeTab === 'inventario' && !isAuditor && hasPerm('run_inventory') && (
             <InventoryView
               user={user}
               catalogs={catalogs}
@@ -581,7 +582,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'sucatas' && (
+          {activeTab === 'sucatas' && !isAuditor && (hasPerm('manage_scrap') || hasPerm('manage_fiscal')) && (
             <ScrapFiscalView
               syncTrigger={syncTrigger}
               onOpenFiscalSheet={(rg) => {
@@ -591,7 +592,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'saidas' && (
+          {activeTab === 'saidas' && !isAuditor && hasPerm('record_exit') && (
             <ExitsView
               user={user}
               syncTrigger={syncTrigger}
@@ -602,7 +603,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'relatorios' && (
+          {activeTab === 'relatorios' && !isAuditor && (hasPerm('export_reports') || hasPerm('print_reports')) && (
             <ReportsView
               company={company}
               catalogs={catalogs}
@@ -632,19 +633,19 @@ export default function App() {
       {/* Mobile Bottom Navigation */}
       <nav className={`no-print md:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid ${isAuditor ? 'grid-cols-2' : isTecnico ? 'grid-cols-3' : 'grid-cols-5'} h-16`}>
         {(isAuditor
-          ? [{ id: 'auditoria' as NavTab, label: 'Auditoria', icon: ClipboardList }]
+          ? [{ id: 'auditoria' as NavTab, label: 'Auditoria', icon: ClipboardList, visible: true }]
           : isTecnico
           ? [
-              { id: 'oficina' as NavTab, label: 'Oficina', icon: Wrench },
-              { id: 'configuracoes' as NavTab, label: 'Cores', icon: Settings },
+              { id: 'oficina' as NavTab, label: 'Oficina', icon: Wrench, visible: hasPerm('view_oficina') },
+              { id: 'configuracoes' as NavTab, label: 'Cores', icon: Settings, visible: true },
             ]
           : [
-              { id: 'estoque' as NavTab, label: 'Estoque', icon: LayoutDashboard },
-              { id: 'scanner' as NavTab, label: 'Scanner', icon: ScanBarcode },
-              { id: 'inventario' as NavTab, label: 'Inventário', icon: ClipboardCheck },
-              { id: 'importar' as NavTab, label: 'Planilha', icon: FileSpreadsheet },
+              { id: 'estoque' as NavTab, label: 'Estoque', icon: LayoutDashboard, visible: hasPerm('view_stock') },
+              { id: 'scanner' as NavTab, label: 'Scanner', icon: ScanBarcode, visible: hasPerm('run_inventory') },
+              { id: 'inventario' as NavTab, label: 'Inventário', icon: ClipboardCheck, visible: hasPerm('run_inventory') },
+              { id: 'importar' as NavTab, label: 'Planilha', icon: FileSpreadsheet, visible: hasPerm('import_logsmart') || hasPerm('approve_import') },
             ]
-        ).map((item) => {
+        ).filter((item) => item.visible).map((item) => {
           const Icon = item.icon;
           const active = safeActiveTab === item.id;
           return (
@@ -700,7 +701,7 @@ export default function App() {
                 id: 'auditoria' as NavTab,
                 label: 'Auditoria Campo',
                 icon: ClipboardList,
-                visible: isFullAccess,
+                visible: hasPerm('view_audit'),
               },
               {
                 id: 'oficina' as NavTab,
@@ -708,8 +709,8 @@ export default function App() {
                 icon: Wrench,
                 visible: hasPerm('view_oficina'),
               },
-              { id: 'sucatas' as NavTab, label: 'Sucatas & Controle Fiscal', icon: Recycle, visible: true },
-              { id: 'saidas' as NavTab, label: 'Histórico de Saídas', icon: History, visible: true },
+              { id: 'sucatas' as NavTab, label: 'Sucatas & Controle Fiscal', icon: Recycle, visible: hasPerm('manage_scrap') || hasPerm('manage_fiscal') },
+              { id: 'saidas' as NavTab, label: 'Histórico de Saídas', icon: History, visible: hasPerm('record_exit') },
               {
                 id: 'relatorios' as NavTab,
                 label: 'Relatórios & PDF',
