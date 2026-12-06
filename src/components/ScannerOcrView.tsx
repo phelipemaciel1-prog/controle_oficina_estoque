@@ -48,7 +48,7 @@ const MODE_STORAGE_KEY = 'tec_scanner_camera_mode_v1';
 const SOUND_STORAGE_KEY = 'tec_scanner_sound_v1';
 
 const DEFAULT_COMPANY: CompanySettings = {
-  name: 'REFRIMAXX - Brasília',
+  name: 'ESTOQUE TEC. MOVIMENTAÇÃO',
   cnpj: '',
   address: '',
   phone: '',

@@ -1,14 +1,21 @@
+import atexit
 import base64
 import csv
 import io
 import json
 import os
+import platform
 import re
+import shutil
 import socket
 import sqlite3
+import subprocess
+import sys
 import threading
+import time
 import unicodedata
 import urllib.parse
+import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
@@ -764,8 +771,11 @@ async def upload_attachments(
     rg: str,
     category: str = Form("DOCUMENTO"),
     files: List[UploadFile] = File(...),
-    user: Dict[str, Any] = Depends(require_perm("manage_attachments")),
+    user: Dict[str, Any] = Depends(require_any_perm(["manage_attachments", "manage_fiscal"])),
 ):
+    cat_upper = category.upper()
+    if not cat_upper.startswith("NF_") and user.get("role") != "ADMINISTRADOR" and "manage_attachments" not in (user.get("permissions") or []):
+        raise HTTPException(status_code=403, detail="Sem permissão para enviar anexos gerais.")
     decoded = urllib.parse.unquote(rg)
     paths = ensure_tec_directories()
     now = datetime.now(timezone.utc).isoformat()
@@ -836,6 +846,97 @@ async def add_fiscal(rg: str, payload: Dict[str, Any], user: Dict[str, Any] = De
     conn.close()
     await ws_manager.broadcast("fiscal", "create", decoded, user["full_name"])
     return {"id": cur.lastrowid}
+
+
+@app.post("/api/equipments/batch-fiscal", status_code=201)
+async def batch_fiscal(
+    rgs: str = Form("[]"),
+    nf_type: str = Form("RETORNO"),
+    nf_number: str = Form(""),
+    access_key: str = Form(""),
+    issue_date: str = Form(""),
+    status: str = Form("Pendente"),
+    notes: str = Form(""),
+    pdf_file: Optional[UploadFile] = File(None),
+    xml_file: Optional[UploadFile] = File(None),
+    user: Dict[str, Any] = Depends(require_perm("manage_fiscal")),
+):
+    try:
+        rg_list = [str(x).strip() for x in (json.loads(rgs) or []) if str(x).strip()]
+    except Exception:
+        rg_list = []
+    if not rg_list:
+        raise HTTPException(status_code=400, detail="Nenhum equipamento selecionado.")
+    nf_t = nf_type.strip().upper()
+    if nf_t not in ("RETORNO", "ARMAZENAGEM"):
+        raise HTTPException(status_code=400, detail="Tipo de NF inválido.")
+
+    pdf_bytes = await pdf_file.read() if pdf_file else None
+    xml_bytes = await xml_file.read() if xml_file else None
+    pdf_orig = pdf_file.filename if pdf_file else ""
+    xml_orig = xml_file.filename if xml_file else ""
+    if pdf_file and Path(pdf_orig).suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="O anexo de PDF precisa ter extensão .pdf.")
+    if xml_file and Path(xml_orig).suffix.lower() != ".xml":
+        raise HTTPException(status_code=400, detail="O anexo de XML precisa ter extensão .xml.")
+
+    paths = ensure_tec_directories()
+    docs_base = Path(paths["documentos"])
+    now = datetime.now(timezone.utc).isoformat()
+    stamp = int(datetime.now().timestamp() * 1000)
+    nf_num = nf_number.strip()
+    acc_key = access_key.strip()
+    iss_dt = issue_date.strip()
+    st_val = status.strip() or "Pendente"
+    notes_val = notes.strip()
+
+    conn = get_connection()
+    for rg in rg_list:
+        safe_rg = "".join(c if c.isalnum() or c in "-_" else "_" for c in rg)
+        rg_dir = docs_base / safe_rg
+        if pdf_bytes is not None or xml_bytes is not None:
+            rg_dir.mkdir(parents=True, exist_ok=True)
+
+        pdf_id = None
+        if pdf_bytes is not None:
+            safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in pdf_orig) or "nota.pdf"
+            stored_name = f"{stamp}_{safe_name}"
+            (rg_dir / stored_name).write_bytes(pdf_bytes)
+            rel_path = f"documentos/{safe_rg}/{stored_name}"
+            cat = "NF_RETORNO_PDF" if nf_t == "RETORNO" else "NF_ARMAZENAGEM_PDF"
+            cur_att = conn.execute(
+                "INSERT INTO attachments (equipment_rg, category, original_name, stored_name, rel_path, mime_type, size_bytes, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rg, cat, pdf_orig, stored_name, rel_path, "application/pdf", len(pdf_bytes), user["full_name"], now),
+            )
+            pdf_id = cur_att.lastrowid
+
+        xml_id = None
+        if xml_bytes is not None:
+            safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in xml_orig) or "nota.xml"
+            stored_name = f"{stamp}_{safe_name}"
+            (rg_dir / stored_name).write_bytes(xml_bytes)
+            rel_path = f"documentos/{safe_rg}/{stored_name}"
+            cat = "NF_RETORNO_XML" if nf_t == "RETORNO" else "NF_ARMAZENAGEM_XML"
+            cur_att = conn.execute(
+                "INSERT INTO attachments (equipment_rg, category, original_name, stored_name, rel_path, mime_type, size_bytes, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rg, cat, xml_orig, stored_name, rel_path, "application/xml", len(xml_bytes), user["full_name"], now),
+            )
+            xml_id = cur_att.lastrowid
+
+        conn.execute(
+            "INSERT INTO fiscal_records (equipment_rg, nf_type, nf_number, access_key, issue_date, status, notes, pdf_attachment_id, xml_attachment_id, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (rg, nf_t, nf_num, acc_key, iss_dt, st_val, notes_val, pdf_id, xml_id, user["full_name"], now, now),
+        )
+        conn.execute(
+            "INSERT INTO movement_logs (equipment_rg, action_type, summary, details_json, user_id, user_name, created_at) VALUES (?, 'FISCAL_LOTE', ?, ?, ?, ?, ?)",
+            (rg, f"NF {nf_t} #{nf_num or 'S/N'} ({st_val}) vinculada em lote", json.dumps({"nf_type": nf_t, "nf_number": nf_num, "status": st_val, "batchCount": len(rg_list)}), user["id"], user["full_name"], now),
+        )
+
+    record_audit_log(conn, "ESTOQUE", "NF_LOTE", f"NF {nf_t} #{nf_num or 'S/N'} anexada em lote para {len(rg_list)} equipamento(s)", user["full_name"], user_id=user["id"])
+    conn.commit()
+    conn.close()
+    await ws_manager.broadcast("fiscal", "batch_create", nf_num or nf_t, user["full_name"])
+    return {"ok": True, "count": len(rg_list)}
 
 
 @app.put("/api/fiscal/{fid}")
@@ -2064,6 +2165,271 @@ def update_paths(payload: Dict[str, Any], _user: Dict[str, Any] = Depends(requir
     return {"ok": True, "paths": paths}
 
 
+# Free External Internet Access (Cloudflare Tunnel)
+_tunnel_lock = threading.Lock()
+_tunnel_proc: Optional[subprocess.Popen] = None
+_tunnel_url: Optional[str] = None
+_tunnel_starting: bool = False
+_tunnel_installing: bool = False
+_tunnel_error: Optional[str] = None
+_tunnel_started_at: Optional[str] = None
+_tunnel_mode: str = "quick"
+
+
+def _get_remote_tunnel_config() -> Dict[str, Any]:
+    try:
+        conn = get_connection()
+        row = conn.execute("SELECT value_json FROM app_settings WHERE key = 'remote_tunnel_config'").fetchone()
+        conn.close()
+        if row and row["value_json"]:
+            parsed = json.loads(row["value_json"])
+            return {
+                "autoStart": bool(parsed.get("autoStart", False)),
+                "tunnelToken": str(parsed.get("tunnelToken") or "").strip(),
+                "customFixedUrl": str(parsed.get("customFixedUrl") or "").strip(),
+            }
+    except Exception:
+        pass
+    return {"autoStart": False, "tunnelToken": "", "customFixedUrl": ""}
+
+
+def _save_remote_tunnel_config(patch: Dict[str, Any]) -> Dict[str, Any]:
+    prev = _get_remote_tunnel_config()
+    merged = {
+        "autoStart": bool(patch["autoStart"]) if "autoStart" in patch and patch["autoStart"] is not None else prev["autoStart"],
+        "tunnelToken": str(patch["tunnelToken"]).strip() if "tunnelToken" in patch and patch["tunnelToken"] is not None else prev["tunnelToken"],
+        "customFixedUrl": str(patch["customFixedUrl"]).strip() if "customFixedUrl" in patch and patch["customFixedUrl"] is not None else prev["customFixedUrl"],
+    }
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('remote_tunnel_config', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+        (json.dumps(merged), now),
+    )
+    conn.commit()
+    conn.close()
+    return merged
+
+
+def _find_cloudflared_binary() -> Optional[str]:
+    paths = ensure_tec_directories()
+    exe_name = "cloudflared.exe" if os.name == "nt" else "cloudflared"
+    candidates = [
+        Path(paths["root"]) / "tools" / exe_name,
+        get_app_base_dir() / exe_name,
+    ]
+    if os.name == "nt":
+        candidates.extend([
+            Path("C:/Program Files/cloudflared/cloudflared.exe"),
+            Path("C:/Program Files (x86)/cloudflared/cloudflared.exe"),
+        ])
+    else:
+        candidates.extend([Path("/usr/local/bin/cloudflared"), Path("/usr/bin/cloudflared")])
+    for cand in candidates:
+        if cand.exists():
+            return str(cand)
+    found = shutil.which("cloudflared")
+    return found
+
+
+def _install_cloudflared_binary() -> str:
+    global _tunnel_installing, _tunnel_error
+    existing = _find_cloudflared_binary()
+    if existing:
+        return existing
+    if _tunnel_installing:
+        raise RuntimeError("Download do cloudflared já está em andamento.")
+    _tunnel_installing = True
+    _tunnel_error = None
+    try:
+        paths = ensure_tec_directories()
+        tools_dir = Path(paths["root"]) / "tools"
+        tools_dir.mkdir(parents=True, exist_ok=True)
+        machine = platform.machine().lower()
+        if os.name == "nt":
+            url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-386.exe" if "86" in machine and "64" not in machine else "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+            exe_name = "cloudflared.exe"
+        elif sys.platform == "darwin":
+            raise RuntimeError("No macOS, instale via: brew install cloudflared")
+        else:
+            url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64" if ("arm" in machine or "aarch64" in machine) else "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+            exe_name = "cloudflared"
+        target = tools_dir / exe_name
+        tmp = tools_dir / f"{exe_name}.download"
+        req = urllib.request.Request(url, headers={"User-Agent": "EstoqueTec/2.6"})
+        with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out_f:
+            shutil.copyfileobj(resp, out_f)
+        if tmp.stat().st_size < 1024 * 1024:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError("Arquivo cloudflared baixado está incompleto.")
+        if target.exists():
+            target.unlink()
+        tmp.replace(target)
+        if os.name != "nt":
+            os.chmod(target, 0o755)
+        return str(target)
+    except Exception as err:
+        _tunnel_error = str(err)
+        raise
+    finally:
+        _tunnel_installing = False
+
+
+def _stop_remote_tunnel() -> None:
+    global _tunnel_proc, _tunnel_url, _tunnel_started_at, _tunnel_starting
+    with _tunnel_lock:
+        if _tunnel_proc is not None:
+            try:
+                _tunnel_proc.terminate()
+                _tunnel_proc.wait(timeout=3)
+            except Exception:
+                try:
+                    _tunnel_proc.kill()
+                except Exception:
+                    pass
+            _tunnel_proc = None
+        _tunnel_url = None
+        _tunnel_started_at = None
+        _tunnel_starting = False
+
+
+def _start_remote_tunnel(local_port: int) -> Dict[str, Any]:
+    global _tunnel_proc, _tunnel_url, _tunnel_starting, _tunnel_error, _tunnel_started_at, _tunnel_mode
+    if _tunnel_proc is not None and _tunnel_proc.poll() is None and _tunnel_url:
+        return _get_remote_tunnel_status()
+    _stop_remote_tunnel()
+    _tunnel_starting = True
+    _tunnel_error = None
+    try:
+        bin_path = _find_cloudflared_binary() or _install_cloudflared_binary()
+        cfg = _get_remote_tunnel_config()
+        token = cfg["tunnelToken"]
+        _tunnel_mode = "token" if token else "quick"
+        cmd = [bin_path, "tunnel", "--no-autoupdate", "--protocol", "http2", "run", "--token", token] if token else [bin_path, "tunnel", "--no-autoupdate", "--protocol", "http2", "--url", f"http://127.0.0.1:{local_port}"]
+        kwargs: Dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "ignore",
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.Popen(cmd, **kwargs)
+        _tunnel_proc = proc
+
+        if token:
+            _tunnel_url = cfg["customFixedUrl"] or "https://tunnel-cloudflare-ativo"
+            _tunnel_started_at = datetime.now(timezone.utc).isoformat()
+            return _get_remote_tunnel_status()
+
+        found_url: Optional[str] = None
+        tail_lines: List[str] = []
+        url_event = threading.Event()
+
+        def _reader() -> None:
+            nonlocal found_url
+            if proc.stdout is None:
+                return
+            for line in proc.stdout:
+                tail_lines.append(line.strip())
+                if len(tail_lines) > 30:
+                    tail_lines.pop(0)
+                m = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", line)
+                if m and found_url is None:
+                    found_url = m.group(0)
+                    url_event.set()
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+        url_event.wait(timeout=25.0)
+        if not found_url:
+            _stop_remote_tunnel()
+            raise RuntimeError("Tempo limite ao obter endereço público do Cloudflare Tunnel. Verifique sua internet.")
+        _tunnel_url = found_url
+        _tunnel_started_at = datetime.now(timezone.utc).isoformat()
+        return _get_remote_tunnel_status()
+    except Exception as err:
+        _tunnel_error = str(err)
+        _stop_remote_tunnel()
+        raise
+    finally:
+        _tunnel_starting = False
+
+
+def _get_remote_tunnel_status() -> Dict[str, Any]:
+    cfg = _get_remote_tunnel_config()
+    bin_path = _find_cloudflared_binary()
+    running = _tunnel_proc is not None and _tunnel_proc.poll() is None
+    eff_url = (_tunnel_url or (cfg["customFixedUrl"] if cfg["tunnelToken"] else None)) if running else None
+    qr_url = _make_qr_data_url(eff_url) if eff_url and eff_url.startswith("http") else None
+    return {
+        "running": running,
+        "starting": _tunnel_starting,
+        "installing": _tunnel_installing,
+        "installed": bool(bin_path),
+        "binaryPath": bin_path,
+        "publicUrl": eff_url,
+        "qrDataUrl": qr_url,
+        "mode": _tunnel_mode,
+        "autoStart": cfg["autoStart"],
+        "hasToken": bool(cfg["tunnelToken"]),
+        "customFixedUrl": cfg["customFixedUrl"],
+        "lastError": _tunnel_error,
+        "startedAt": _tunnel_started_at,
+    }
+
+
+@app.get("/api/system/remote-tunnel")
+def get_remote_tunnel_route(_user: Dict[str, Any] = Depends(require_perm("manage_settings"))):
+    return _get_remote_tunnel_status()
+
+
+@app.post("/api/system/remote-tunnel/install")
+def install_remote_tunnel_route(_user: Dict[str, Any] = Depends(require_perm("manage_settings"))):
+    try:
+        _install_cloudflared_binary()
+        return _get_remote_tunnel_status()
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=str(err))
+
+
+@app.post("/api/system/remote-tunnel/start")
+def start_remote_tunnel_route(payload: Optional[Dict[str, Any]] = None, user: Dict[str, Any] = Depends(require_perm("manage_settings"))):
+    try:
+        body = payload or {}
+        if any(k in body for k in ("autoStart", "tunnelToken", "customFixedUrl")):
+            _save_remote_tunnel_config(body)
+        status = _start_remote_tunnel(PORT)
+        conn = get_connection()
+        record_audit_log(conn, "SISTEMA", "ACESSO_EXTERNO_INICIADO", f"Acesso externo ativado ({status.get('publicUrl') or 'Túnel Cloudflare'})", user["full_name"], user_id=user["id"])
+        conn.commit()
+        conn.close()
+        return status
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=str(err))
+
+
+@app.post("/api/system/remote-tunnel/stop")
+def stop_remote_tunnel_route(payload: Optional[Dict[str, Any]] = None, user: Dict[str, Any] = Depends(require_perm("manage_settings"))):
+    body = payload or {}
+    if body.get("disableAutoStart"):
+        _save_remote_tunnel_config({"autoStart": False})
+    _stop_remote_tunnel()
+    conn = get_connection()
+    record_audit_log(conn, "SISTEMA", "ACESSO_EXTERNO_PARADO", "Acesso externo encerrado pelo administrador", user["full_name"], user_id=user["id"])
+    conn.commit()
+    conn.close()
+    return _get_remote_tunnel_status()
+
+
+@app.put("/api/system/remote-tunnel/config")
+def save_remote_tunnel_config_route(payload: Dict[str, Any], _user: Dict[str, Any] = Depends(require_perm("manage_settings"))):
+    _save_remote_tunnel_config(payload or {})
+    return _get_remote_tunnel_status()
+
+
 @app.get("/api/system/updates")
 def list_system_updates(_user: Dict[str, Any] = Depends(require_admin)):
     conn = get_connection()
@@ -2186,25 +2552,43 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
 
         app_dir = str(get_app_base_dir())
         swap_bat = stage_dir / "aplicar_atualizacao_e_reiniciar.bat"
+        pid = os.getpid()
+        shortcut_cmd = (
+            f'if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
+            f'  powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath(\'Desktop\') + \'\\ESTOQUE TEC. MOVIMENTACAO.lnk\'); $s.TargetPath = \'{app_dir}\\iniciar_servidor.bat\'; $s.WorkingDirectory = \'{app_dir}\'; if (Test-Path \'{app_dir}\\ControleEstoqueTEC.exe\') {{ $s.IconLocation = \'{app_dir}\\ControleEstoqueTEC.exe,0\' }}; $s.Save()" >nul 2>&1\r\n'
+            f') else if exist "{app_dir}\\ControleEstoqueTEC.exe" (\r\n'
+            f'  powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath(\'Desktop\') + \'\\ESTOQUE TEC. MOVIMENTACAO.lnk\'); $s.TargetPath = \'{app_dir}\\ControleEstoqueTEC.exe\'; $s.WorkingDirectory = \'{app_dir}\'; $s.IconLocation = \'{app_dir}\\ControleEstoqueTEC.exe,0\'; $s.Save()" >nul 2>&1\r\n'
+            f') else (\r\n'
+            f'  powershell -NoProfile -Command "$q = [char]34; $ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath(\'Desktop\') + \'\\ESTOQUE TEC. MOVIMENTACAO.lnk\'); $s.TargetPath = \'{sys.executable}\'; $s.Arguments = $q + \'{Path(__file__).resolve()}\' + $q; $s.WorkingDirectory = \'{app_dir}\'; $s.Save()" >nul 2>&1\r\n'
+            f')\r\n'
+        )
+        restart_cmd = (
+            f'if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
+            f'  start "" "{app_dir}\\iniciar_servidor.bat"\r\n'
+            f') else if exist "{app_dir}\\ControleEstoqueTEC.exe" (\r\n'
+            f'  start "" "{app_dir}\\ControleEstoqueTEC.exe"\r\n'
+            f') else (\r\n'
+            f'  start "" "{sys.executable}" "{Path(__file__).resolve()}"\r\n'
+            f')\r\n'
+        )
         if setup_exe_path and setup_exe_path.exists():
             bat_content = (
                 f'@echo off\r\n'
                 f'title ESTOQUE TEC - Atualizando Sistema\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
+                f'taskkill /F /PID {pid} >nul 2>&1\r\n'
                 f'taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
-                f'"{setup_exe_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n'
-                f'if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
-                f'  start "" "{app_dir}\\iniciar_servidor.bat"\r\n'
-                f') else if exist "{app_dir}\\ControleEstoqueTEC.exe" (\r\n'
-                f'  start "" "{app_dir}\\ControleEstoqueTEC.exe"\r\n'
-                f')\r\n'
+                f'start /wait "" "{setup_exe_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n'
+                f'{shortcut_cmd}'
+                f'{restart_cmd}'
             )
         else:
             bat_content = (
                 f'@echo off\r\n'
                 f'title ESTOQUE TEC - Aplicando Atualizacao Segura\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
+                f'taskkill /F /PID {pid} >nul 2>&1\r\n'
                 f'taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
                 f'echo TEST > "{app_dir}\\.__write_test.tmp" 2>nul\r\n'
@@ -2212,23 +2596,40 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
                 f'  del "{app_dir}\\.__write_test.tmp" >nul 2>&1\r\n'
                 f'  xcopy /E /I /Y "{staged_app}\\*" "{app_dir}\\" >nul 2>&1\r\n'
                 f') else (\r\n'
-                f'  powershell -Command "Start-Process cmd -Verb RunAs -Wait -ArgumentList \'/c xcopy /E /I /Y \"\"{staged_app}\\*\"\" \"\"{app_dir}\\\\\"\"\'" >nul 2>&1\r\n'
+                f'  powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -Wait -ArgumentList \'/c xcopy /E /I /Y \"\"{staged_app}\\*\"\" \"\"{app_dir}\\\\\"\"\'" >nul 2>&1\r\n'
                 f')\r\n'
-                f'if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
-                f'  start "" "{app_dir}\\iniciar_servidor.bat"\r\n'
-                f') else (\r\n'
-                f'  start "" "{app_dir}\\ControleEstoqueTEC.exe"\r\n'
-                f')\r\n'
+                f'{shortcut_cmd}'
+                f'{restart_cmd}'
             )
         swap_bat.write_text(bat_content, encoding="utf-8")
+
+        if os.name != "nt":
+            for src_item in staged_app.rglob("*"):
+                if src_item.is_dir():
+                    continue
+                rel_p = src_item.relative_to(staged_app)
+                if any(part in ("TEC", "TEC_Dados", "node_modules") for part in rel_p.parts) or rel_p.name.endswith(".db") or rel_p.name == ".env":
+                    continue
+                dest_item = Path(app_dir) / rel_p
+                dest_item.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_item, dest_item)
 
         conn.execute(
             "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('current_version', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
             (json.dumps(pkg_version), now),
         )
         cur = conn.execute(
-            "INSERT INTO system_updates (version, package_name, package_type, status, backup_filename, notes, applied_by, applied_at) VALUES (?, ?, ?, 'APLICADA_REINICIANDO', ?, ?, ?, ?)",
-            (pkg_version, fname, ext.lstrip(".").upper(), backup_name, f"Preparado em {stage_dir}. Dados preservados em {paths['root']}.", user["full_name"], now),
+            "INSERT INTO system_updates (version, package_name, package_type, status, backup_filename, notes, applied_by, applied_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                pkg_version,
+                fname,
+                ext.lstrip(".").upper(),
+                "APLICADA_REINICIANDO" if os.name == "nt" else "APLICADA",
+                backup_name,
+                f"Atualização aplicada automaticamente em {stage_dir}. Dados preservados em {paths['root']}.",
+                user["full_name"],
+                now,
+            ),
         )
         record_audit_log(conn, "SISTEMA", "ATUALIZACAO_SISTEMA", f'Atualização "{fname}" validada e aplicada', user["full_name"], entity_id=cur.lastrowid, user_id=user["id"])
         conn.commit()
@@ -2236,15 +2637,21 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
         conn.close()
         await ws_manager.broadcast("system", "update", pkg_version, user["full_name"])
 
-        if os.name == "nt" and getattr(sys, "frozen", False):
-            import threading
+        if os.name == "nt":
             def _run_swap() -> None:
                 try:
-                    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-                    subprocess.Popen(["cmd", "/c", str(swap_bat)], creationflags=flags, close_fds=True)
+                    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                    subprocess.Popen(
+                        ["cmd.exe", "/c", str(swap_bat)],
+                        creationflags=flags,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                    )
                 except Exception:
                     pass
-            threading.Timer(1.5, _run_swap).start()
+            threading.Timer(1.2, _run_swap).start()
 
         return {
             "ok": True,
@@ -2254,7 +2661,8 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
             "dataDirectoryPreserved": paths["root"],
             "stageDir": str(stage_dir),
             "swapScript": str(swap_bat),
-            "message": "Backup de segurança criado e atualização iniciada automaticamente. Aguarde ~5 segundos e recarregue a página.",
+            "autoRestarting": os.name == "nt",
+            "message": "Backup de segurança criado e atualização iniciada automaticamente. Aguarde ~5 segundos enquanto o servidor reinicia." if os.name == "nt" else "Backup de segurança criado e atualização aplicada com sucesso.",
         }
     except HTTPException:
         raise
@@ -3072,7 +3480,10 @@ def _start_https_parallel_thread():
 
 
 if __name__ == "__main__":
+    atexit.register(_stop_remote_tunnel)
     _start_https_parallel_thread()
+    if _get_remote_tunnel_config().get("autoStart"):
+        threading.Thread(target=lambda: _start_remote_tunnel(PORT), daemon=True).start()
     if os.environ.get("TEC_NO_BROWSER") != "1":
         open_browser_later()
     uvicorn.run(app, host="0.0.0.0", port=PORT)

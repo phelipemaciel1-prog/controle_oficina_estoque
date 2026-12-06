@@ -614,7 +614,7 @@ export function seedInitialDatabase(db: Database.Database): void {
   upsertSettingIfAbsent.run(
     'company',
     JSON.stringify({
-      name: 'REFRIMAXX - BRASÍLIA · Oficina TEC',
+      name: 'ESTOQUE TEC. MOVIMENTAÇÃO',
       cnpj: '',
       address: '',
       phone: '',
@@ -692,155 +692,42 @@ export function seedInitialDatabase(db: Database.Database): void {
     }
   }
 
-  const equipCount = (db.prepare('SELECT COUNT(*) as c FROM equipments').get() as { c: number }).c;
-  if (equipCount === 0) {
-    const seedPath = path.resolve(process.cwd(), 'server', 'seed_logsmart.json');
-    if (fs.existsSync(seedPath)) {
-      const rawText = fs.readFileSync(seedPath, 'utf8');
-      const records: LogSmartSeedRecord[] = JSON.parse(rawText);
+  // Base generic status & condition catalogs (no pre-loaded equipment data in fresh installs)
+  const statusColors: Record<string, { color: string; isScrap?: boolean; isBlocked?: boolean }> = {
+    'Disponível': { color: '#15803D' },
+    'Aguardando OS de Reprocesso': { color: '#D97706' },
+    'Aguardando Check List': { color: '#0369A1' },
+    'Reservado': { color: '#6D28D9' },
+    'BLOQUEADO': { color: '#DC2626', isBlocked: true },
+    'Descartado': { color: '#475569', isScrap: true },
+    'Laudo Reprovado': { color: '#B91C1C' },
+    'Aguardando Aprovação de Descarte': { color: '#9A3412', isScrap: true },
+    'Em manutenção': { color: '#C2410C' },
+    'Sucata': { color: '#334155', isScrap: true },
+  };
 
-      const statusColors: Record<string, { color: string; isScrap?: boolean; isBlocked?: boolean }> = {
-        'Disponível': { color: '#15803D' },
-        'Aguardando OS de Reprocesso': { color: '#D97706' },
-        'Aguardando Check List': { color: '#0369A1' },
-        'Reservado': { color: '#6D28D9' },
-        'BLOQUEADO': { color: '#DC2626', isBlocked: true },
-        'Descartado': { color: '#475569', isScrap: true },
-        'Laudo Reprovado': { color: '#B91C1C' },
-        'Aguardando Aprovação de Descarte': { color: '#9A3412', isScrap: true },
-        'Em manutenção': { color: '#C2410C' },
-        'Sucata': { color: '#334155', isScrap: true },
-      };
+  const conditionColors: Record<string, string> = {
+    'Liberado': '#15803D',
+    'Em manutenção': '#D97706',
+    'Retrabalhado': '#0369A1',
+    'Retido Hub': '#7C3AED',
+    'Descarte': '#475569',
+    'Bloqueado': '#DC2626',
+    'Novo': '#059669',
+    'Sucata': '#334155',
+  };
 
-      const conditionColors: Record<string, string> = {
-        'Liberado': '#15803D',
-        'Em manutenção': '#D97706',
-        'Retrabalhado': '#0369A1',
-        'Retido Hub': '#7C3AED',
-        'Descarte': '#475569',
-        'Bloqueado': '#DC2626',
-        'Novo': '#059669',
-        'Sucata': '#334155',
-      };
+  const insertCatalog = db.prepare(`
+    INSERT OR IGNORE INTO catalogs (catalog_type, name, color, metadata_json, sort_order, is_active)
+    VALUES (?, ?, ?, ?, ?, 1)
+  `);
 
-      const insertCatalog = db.prepare(`
-        INSERT OR IGNORE INTO catalogs (catalog_type, name, color, metadata_json, sort_order, is_active)
-        VALUES (?, ?, ?, ?, ?, 1)
-      `);
-
-      Object.entries(statusColors).forEach(([name, meta], idx) => {
-        insertCatalog.run('STATUS', name, meta.color, JSON.stringify(meta), idx + 1);
-      });
-      Object.entries(conditionColors).forEach(([name, color], idx) => {
-        insertCatalog.run('CONDICAO', name, color, '{}', idx + 1);
-      });
-
-      const brands = new Set<string>();
-      const cdds = new Set<string>();
-      const models = new Set<string>();
-
-      const insertVersion = db.prepare(`
-        INSERT INTO import_versions (version_number, filename, stored_path, total_rows, status, summary_json, uploaded_by, created_at, approved_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      const versionInfo = insertVersion.run(
-        1,
-        'relatorioEstoque.pdf (Carga Inicial Oficial)',
-        'relatorioEstoque_4820efe9.pdf',
-        records.length,
-        'APROVADA',
-        JSON.stringify({ novos: records.length, ausentes: 0, alterados: 0 }),
-        'Administrador TEC',
-        now,
-        now
-      );
-      const versionId = Number(versionInfo.lastInsertRowid);
-
-      const insertEquip = db.prepare(`
-        INSERT INTO equipments (
-          rg, cdd, logomarca, modelo, etiqueta, status, condicao, sta, data_estoque, hu,
-          contrato, nf, os, descricao, endereco, quantidade, reservado, saldo, data_fabricacao,
-          patrimonio, voltagem, legenda, cliente_nacional, canal, conectividade,
-          logsmart_raw_json, tec_overrides_json, locked_fields_json, custom_fields_json,
-          source_version_id, is_active, created_at, updated_at, updated_by
-        ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?,
-          ?, '{}', '[]', '{}',
-          ?, 1, ?, ?, 'Carga Inicial PDF'
-        )
-      `);
-
-      const insertMovement = db.prepare(`
-        INSERT INTO movement_logs (equipment_rg, action_type, summary, details_json, user_id, user_name, created_at)
-        VALUES (?, 'CARGA_INICIAL', 'Equipamento carregado na base inicial do Log Smart (v1)', '{}', 1, 'Administrador TEC', ?)
-      `);
-
-      const runTx = db.transaction(() => {
-        for (const row of records) {
-          if (row.Logomarca) brands.add(row.Logomarca);
-          if (row.CDD) cdds.add(row.CDD);
-          if (row.Equipamento) models.add(row.Equipamento);
-          if (row.Status && !statusColors[row.Status]) {
-            insertCatalog.run('STATUS', row.Status, '#475569', '{}', 99);
-          }
-          if (row['Condição'] && !conditionColors[row['Condição']]) {
-            insertCatalog.run('CONDICAO', row['Condição'], '#475569', '{}', 99);
-          }
-
-          insertEquip.run(
-            row.RG,
-            row.CDD || '',
-            row.Logomarca || '',
-            row.Equipamento || '',
-            row.Etiqueta || '',
-            row.Status || 'Disponível',
-            row['Condição'] || '',
-            row.STA || '',
-            row['Data Estoque'] || '',
-            row.HU || '',
-            row.Contrato || '',
-            row.NF || '',
-            row.OS || '',
-            row['Descrição'] || '',
-            row.Endereco || '',
-            Number(row.Quantidade ?? 1),
-            Number(row.Reservado ?? 0),
-            Number(row.Saldo ?? 1),
-            row['Data Fabricação'] || '',
-            row.Patrimonio || '',
-            row.Voltagem || '',
-            row.Legenda || '',
-            row['Cliente Nacional'] || '',
-            row.Canal || '',
-            row.Conectividade || '',
-            JSON.stringify(row),
-            versionId,
-            now,
-            now
-          );
-          insertMovement.run(row.RG, now);
-        }
-
-        let i = 1;
-        for (const b of Array.from(brands).sort()) {
-          insertCatalog.run('MARCA', b, '#334155', '{}', i++);
-        }
-        i = 1;
-        for (const c of Array.from(cdds).sort()) {
-          insertCatalog.run('CDD', c, '#1E40AF', '{}', i++);
-        }
-        i = 1;
-        for (const m of Array.from(models).sort()) {
-          insertCatalog.run('MODELO', m, '#475569', '{}', i++);
-        }
-      });
-
-      runTx();
-      writeSystemLog('INFO', `Carga inicial concluída com ${records.length} equipamentos.`);
-    }
-  }
+  Object.entries(statusColors).forEach(([name, meta], idx) => {
+    insertCatalog.run('STATUS', name, meta.color, JSON.stringify(meta), idx + 1);
+  });
+  Object.entries(conditionColors).forEach(([name, color], idx) => {
+    insertCatalog.run('CONDICAO', name, color, '{}', idx + 1);
+  });
 
   syncEquipmentCatalogs(db);
 }

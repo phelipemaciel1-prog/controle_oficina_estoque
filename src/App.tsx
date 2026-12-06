@@ -56,7 +56,7 @@ type NavTab =
   | 'configuracoes';
 
 const DEFAULT_COMPANY: CompanySettings = {
-  name: 'REFRIMAXX - BRASÍLIA · Oficina TEC',
+  name: 'ESTOQUE TEC. MOVIMENTAÇÃO',
   cnpj: '',
   address: '',
   phone: '',

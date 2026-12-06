@@ -6,7 +6,7 @@
 
 #define MyAppName "ESTOQUE TEC. MOVIMENTACAO"
 #define MyAppVersion "2.6.0"
-#define MyAppPublisher "Refrimaxx & TEC"
+#define MyAppPublisher "ESTOQUE TEC. MOVIMENTACAO"
 #define MyAppURL "https://github.com/phelipemaciel1-prog/controle-estoque-2"
 #define MyAppExeName "ControleEstoqueTEC.exe"
 

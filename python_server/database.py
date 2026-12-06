@@ -512,7 +512,7 @@ def init_db() -> None:
 
     default_settings = {
         "company": {
-            "name": "REFRIMAXX - BRASÍLIA · Oficina TEC",
+            "name": "ESTOQUE TEC. MOVIMENTAÇÃO",
             "cnpj": "",
             "address": "",
             "phone": "",
@@ -538,62 +538,21 @@ def init_db() -> None:
             (k, json.dumps(v), now),
         )
 
-    if conn.execute("SELECT COUNT(*) FROM equipments").fetchone()[0] == 0:
-        seed_file = get_bundled_resource_dir() / "server" / "seed_logsmart.json"
-        if seed_file.exists():
-            records = json.loads(seed_file.read_text(encoding="utf-8"))
-            cur = conn.execute(
-                "INSERT INTO import_versions (version_number, filename, stored_path, total_rows, status, summary_json, uploaded_by, created_at, approved_at) VALUES (1, 'relatorioEstoque.pdf (Carga Inicial Oficial)', 'relatorioEstoque_4820efe9.pdf', ?, 'APROVADA', ?, 'Administrador TEC', ?, ?)",
-                (len(records), json.dumps({"novos": len(records), "ausentes": 0, "alterados": 0}), now, now),
-            )
-            ver_id = cur.lastrowid
-            brands, cdds, models = set(), set(), set()
-            for r in records:
-                if r.get("Logomarca"):
-                    brands.add(r["Logomarca"])
-                if r.get("CDD"):
-                    cdds.add(r["CDD"])
-                if r.get("Equipamento"):
-                    models.add(r["Equipamento"])
-                conn.execute(
-                    """
-                    INSERT INTO equipments (
-                      rg, cdd, logomarca, modelo, etiqueta, status, condicao, sta, data_estoque, hu,
-                      contrato, nf, os, descricao, endereco, quantidade, reservado, saldo, data_fabricacao,
-                      patrimonio, voltagem, legenda, cliente_nacional, canal, conectividade,
-                      logsmart_raw_json, source_version_id, is_active, created_at, updated_at, updated_by
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'Carga Inicial PDF')
-                    """,
-                    (
-                        r["RG"], r.get("CDD", ""), r.get("Logomarca", ""), r.get("Equipamento", ""), r.get("Etiqueta", ""),
-                        r.get("Status", "Disponível"), r.get("Condição", ""), r.get("STA", ""), r.get("Data Estoque", ""), r.get("HU", ""),
-                        r.get("Contrato", ""), r.get("NF", ""), r.get("OS", ""), r.get("Descrição", ""), r.get("Endereco", ""),
-                        float(r.get("Quantidade", 1)), float(r.get("Reservado", 0)), float(r.get("Saldo", 1)), r.get("Data Fabricação", ""),
-                        r.get("Patrimonio", ""), r.get("Voltagem", ""), r.get("Legenda", ""), r.get("Cliente Nacional", r.get("Cliente", "")),
-                        r.get("Canal", ""), r.get("Conectividade", ""), json.dumps(r), ver_id, now, now,
-                    ),
-                )
-            for b in sorted(brands):
-                conn.execute("INSERT OR IGNORE INTO catalogs (catalog_type, name, color) VALUES ('MARCA', ?, '#334155')", (b,))
-            for c in sorted(cdds):
-                conn.execute("INSERT OR IGNORE INTO catalogs (catalog_type, name, color) VALUES ('CDD', ?, '#1E40AF')", (c,))
-            for m in sorted(models):
-                conn.execute("INSERT OR IGNORE INTO catalogs (catalog_type, name, color) VALUES ('MODELO', ?, '#475569')", (m,))
-            for st, col in [
-                ("Disponível", "#15803D"), ("Aguardando OS de Reprocesso", "#D97706"),
-                ("Aguardando Check List", "#0369A1"), ("Reservado", "#6D28D9"),
-                ("BLOQUEADO", "#DC2626"), ("Descartado", "#475569"),
-                ("Laudo Reprovado", "#B91C1C"), ("Aguardando Aprovação de Descarte", "#9A3412"),
-                ("Em manutenção", "#C2410C"), ("Sucata", "#334155"),
-            ]:
-                conn.execute("INSERT OR IGNORE INTO catalogs (catalog_type, name, color) VALUES ('STATUS', ?, ?)", (st, col))
-            for cd, col in [
-                ("Liberado", "#15803D"), ("Em manutenção", "#D97706"),
-                ("Retrabalhado", "#0369A1"), ("Retido Hub", "#7C3AED"),
-                ("Descarte", "#475569"), ("Bloqueado", "#DC2626"),
-                ("Novo", "#059669"), ("Sucata", "#334155"),
-            ]:
-                conn.execute("INSERT OR IGNORE INTO catalogs (catalog_type, name, color) VALUES ('CONDICAO', ?, ?)", (cd, col))
+    for st, col in [
+        ("Disponível", "#15803D"), ("Aguardando OS de Reprocesso", "#D97706"),
+        ("Aguardando Check List", "#0369A1"), ("Reservado", "#6D28D9"),
+        ("BLOQUEADO", "#DC2626"), ("Descartado", "#475569"),
+        ("Laudo Reprovado", "#B91C1C"), ("Aguardando Aprovação de Descarte", "#9A3412"),
+        ("Em manutenção", "#C2410C"), ("Sucata", "#334155"),
+    ]:
+        conn.execute("INSERT OR IGNORE INTO catalogs (catalog_type, name, color) VALUES ('STATUS', ?, ?)", (st, col))
+    for cd, col in [
+        ("Liberado", "#15803D"), ("Em manutenção", "#D97706"),
+        ("Retrabalhado", "#0369A1"), ("Retido Hub", "#7C3AED"),
+        ("Descarte", "#475569"), ("Bloqueado", "#DC2626"),
+        ("Novo", "#059669"), ("Sucata", "#334155"),
+    ]:
+        conn.execute("INSERT OR IGNORE INTO catalogs (catalog_type, name, color) VALUES ('CONDICAO', ?, ?)", (cd, col))
 
     sync_equipment_catalogs(conn)
     conn.commit()

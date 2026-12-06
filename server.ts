@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -46,6 +47,14 @@ import {
   resolveSafeSubpath,
   writeSystemLog,
 } from './server/paths.ts';
+import {
+  getRemoteTunnelConfig,
+  getRemoteTunnelStatus,
+  installCloudflaredBinary,
+  saveRemoteTunnelConfig,
+  startRemoteTunnel,
+  stopRemoteTunnel,
+} from './server/tunnel.ts';
 import {
   approveAllImportVersionDiffs,
   createLogSmartImportVersion,
@@ -593,8 +602,8 @@ app.post('/api/equipments', authenticateMiddleware, requireAnyPermission(['creat
       String(body.nf || ''),
       String(body.os || ''),
       String(body.hu || ''),
-      String(body.contrato || 'AMBEV'),
-      String(body.sta || 'REFRIMAXX - BRASÍLIA'),
+      String(body.contrato || ''),
+      String(body.sta || ''),
       String(body.data_estoque || now.slice(0, 10).split('-').reverse().join('/')),
       String(body.data_fabricacao || ''),
       JSON.stringify(body.custom_fields || {}),
@@ -625,10 +634,10 @@ app.post('/api/equipments', authenticateMiddleware, requireAnyPermission(['creat
       String(body.etiqueta || ''),
       String(body.status || 'Disponível'),
       String(body.condicao || 'Em manutenção'),
-      String(body.sta || 'REFRIMAXX - BRASÍLIA'),
+      String(body.sta || ''),
       String(body.data_estoque || now.slice(0, 10).split('-').reverse().join('/')),
       String(body.hu || ''),
-      String(body.contrato || 'AMBEV'),
+      String(body.contrato || ''),
       String(body.nf || ''),
       String(body.os || ''),
       String(body.descricao || ''),
@@ -1130,11 +1139,17 @@ app.delete('/api/observations/:id', authenticateMiddleware, requirePermission('e
 app.post(
   '/api/equipments/:rg/attachments',
   authenticateMiddleware,
-  requirePermission('manage_attachments'),
+  requireAnyPermission(['manage_attachments', 'manage_fiscal']),
   uploadMemory.array('files', 20),
   (req: AuthenticatedRequest, res) => {
     const rg = decodeURIComponent(String(req.params.rg));
     const category = String(req.body?.category || 'DOCUMENTO').toUpperCase();
+    const isFiscalCategory = category.startsWith('NF_');
+    const hasAttachmentsPerm = req.user!.role === 'ADMINISTRADOR' || req.user!.permissions.includes('manage_attachments');
+    if (!isFiscalCategory && !hasAttachmentsPerm) {
+      res.status(403).json({ error: 'Sem permissão para enviar anexos gerais.' });
+      return;
+    }
     const files = (req.files as Express.Multer.File[]) || [];
     if (files.length === 0) {
       res.status(400).json({ error: 'Nenhum arquivo enviado.' });
@@ -1316,6 +1331,165 @@ app.post('/api/equipments/:rg/fiscal', authenticateMiddleware, requirePermission
   broadcastSync('fiscal', 'create', rg, req.user!.full_name);
   res.status(201).json({ id: Number(info.lastInsertRowid) });
 });
+
+app.post(
+  '/api/equipments/batch-fiscal',
+  authenticateMiddleware,
+  requirePermission('manage_fiscal'),
+  uploadMemory.fields([
+    { name: 'pdf_file', maxCount: 1 },
+    { name: 'xml_file', maxCount: 1 },
+  ]),
+  (req: AuthenticatedRequest, res) => {
+    const body = req.body as Record<string, string | undefined>;
+    let rgs: string[] = [];
+    try {
+      const parsed = JSON.parse(String(body.rgs || '[]'));
+      if (Array.isArray(parsed)) {
+        rgs = parsed.map((r) => String(r).trim()).filter(Boolean);
+      }
+    } catch {
+      rgs = [];
+    }
+    if (rgs.length === 0) {
+      res.status(400).json({ error: 'Nenhum equipamento selecionado.' });
+      return;
+    }
+
+    const nfType = String(body.nf_type || '').toUpperCase();
+    if (nfType !== 'RETORNO' && nfType !== 'ARMAZENAGEM') {
+      res.status(400).json({ error: 'Tipo de NF inválido. Use RETORNO ou ARMAZENAGEM.' });
+      return;
+    }
+
+    const filesMap = (req.files || {}) as Record<string, Express.Multer.File[]>;
+    const pdfFile = filesMap.pdf_file?.[0] || null;
+    const xmlFile = filesMap.xml_file?.[0] || null;
+
+    if (pdfFile && path.extname(pdfFile.originalname).toLowerCase() !== '.pdf') {
+      res.status(400).json({ error: 'O anexo de PDF precisa ter extensão .pdf.' });
+      return;
+    }
+    if (xmlFile && path.extname(xmlFile.originalname).toLowerCase() !== '.xml') {
+      res.status(400).json({ error: 'O anexo de XML precisa ter extensão .xml.' });
+      return;
+    }
+
+    const nfNumber = String(body.nf_number || '').trim();
+    const accessKey = String(body.access_key || '').trim();
+    const issueDate = String(body.issue_date || '').trim();
+    const status = String(body.status || 'Pendente').trim() || 'Pendente';
+    const notes = String(body.notes || '').trim();
+
+    const paths = ensureTecDirectories();
+    const db = getDb();
+    const now = new Date().toISOString();
+    const stamp = Date.now();
+
+    const tx = db.transaction(() => {
+      const insertAtt = db.prepare(`
+        INSERT INTO attachments (equipment_rg, category, original_name, stored_name, rel_path, mime_type, size_bytes, uploaded_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertFiscal = db.prepare(`
+        INSERT INTO fiscal_records (
+          equipment_rg, nf_type, nf_number, access_key, issue_date, status, notes,
+          pdf_attachment_id, xml_attachment_id, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertLog = db.prepare(`
+        INSERT INTO movement_logs (equipment_rg, action_type, summary, details_json, user_id, user_name, created_at)
+        VALUES (?, 'FISCAL_LOTE', ?, ?, ?, ?, ?)
+      `);
+
+      for (const rg of rgs) {
+        const safeRg = rg.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const rgFolder = path.join(paths.documentos, safeRg);
+        if (pdfFile || xmlFile) {
+          fs.mkdirSync(rgFolder, { recursive: true });
+        }
+
+        let pdfId: number | null = null;
+        if (pdfFile) {
+          const storedName = `${stamp}_${pdfFile.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+          const absTarget = path.join(rgFolder, storedName);
+          fs.writeFileSync(absTarget, pdfFile.buffer);
+          const relPath = `documentos/${safeRg}/${storedName}`;
+          const cat = nfType === 'RETORNO' ? 'NF_RETORNO_PDF' : 'NF_ARMAZENAGEM_PDF';
+          const info = insertAtt.run(
+            rg,
+            cat,
+            pdfFile.originalname,
+            storedName,
+            relPath,
+            pdfFile.mimetype || 'application/pdf',
+            pdfFile.size,
+            req.user!.full_name,
+            now
+          );
+          pdfId = Number(info.lastInsertRowid);
+        }
+
+        let xmlId: number | null = null;
+        if (xmlFile) {
+          const storedName = `${stamp}_${xmlFile.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+          const absTarget = path.join(rgFolder, storedName);
+          fs.writeFileSync(absTarget, xmlFile.buffer);
+          const relPath = `documentos/${safeRg}/${storedName}`;
+          const cat = nfType === 'RETORNO' ? 'NF_RETORNO_XML' : 'NF_ARMAZENAGEM_XML';
+          const info = insertAtt.run(
+            rg,
+            cat,
+            xmlFile.originalname,
+            storedName,
+            relPath,
+            xmlFile.mimetype || 'application/xml',
+            xmlFile.size,
+            req.user!.full_name,
+            now
+          );
+          xmlId = Number(info.lastInsertRowid);
+        }
+
+        insertFiscal.run(
+          rg,
+          nfType,
+          nfNumber,
+          accessKey,
+          issueDate,
+          status,
+          notes,
+          pdfId,
+          xmlId,
+          req.user!.full_name,
+          now,
+          now
+        );
+
+        insertLog.run(
+          rg,
+          `NF ${nfType} #${nfNumber || 'S/N'} (${status}) vinculada em lote`,
+          JSON.stringify({ nf_type: nfType, nf_number: nfNumber, status, batchCount: rgs.length }),
+          req.user!.id,
+          req.user!.full_name,
+          now
+        );
+      }
+
+      recordAuditLog(db, {
+        module: 'ESTOQUE',
+        action: 'NF_LOTE',
+        summary: `NF ${nfType} #${nfNumber || 'S/N'} anexada em lote para ${rgs.length} equipamento(s)`,
+        userId: req.user!.id,
+        userName: req.user!.full_name,
+      });
+    });
+
+    tx();
+    broadcastSync('fiscal', 'batch_create', nfNumber || nfType, req.user!.full_name);
+    res.status(201).json({ ok: true, count: rgs.length });
+  }
+);
 
 app.put('/api/fiscal/:id', authenticateMiddleware, requirePermission('manage_fiscal'), (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
@@ -2652,6 +2826,85 @@ app.put('/api/system/paths', authenticateMiddleware, requireAdmin, (req, res) =>
   res.json({ ok: true, paths: getTecPaths(resolved) });
 });
 
+// Free External Internet Access (Cloudflare Tunnel)
+app.get('/api/system/remote-tunnel', authenticateMiddleware, requirePermission('manage_settings'), async (_req, res) => {
+  try {
+    const status = await getRemoteTunnelStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao consultar túnel externo.' });
+  }
+});
+
+app.post('/api/system/remote-tunnel/install', authenticateMiddleware, requirePermission('manage_settings'), async (_req, res) => {
+  try {
+    await installCloudflaredBinary();
+    const status = await getRemoteTunnelStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Falha ao baixar cloudflared.' });
+  }
+});
+
+app.post('/api/system/remote-tunnel/start', authenticateMiddleware, requirePermission('manage_settings'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = (req.body || {}) as { autoStart?: boolean; tunnelToken?: string; customFixedUrl?: string };
+    if (body.autoStart !== undefined || body.tunnelToken !== undefined || body.customFixedUrl !== undefined) {
+      saveRemoteTunnelConfig({
+        ...(body.autoStart !== undefined ? { autoStart: body.autoStart } : {}),
+        ...(body.tunnelToken !== undefined ? { tunnelToken: body.tunnelToken } : {}),
+        ...(body.customFixedUrl !== undefined ? { customFixedUrl: body.customFixedUrl } : {}),
+      });
+    }
+    const status = await startRemoteTunnel(PORT);
+    recordAuditLog(getDb(), {
+      module: 'SISTEMA',
+      action: 'ACESSO_EXTERNO_INICIADO',
+      summary: `Acesso externo ativado (${status.publicUrl || 'Túnel Cloudflare'})`,
+      userId: req.user!.id,
+      userName: req.user!.full_name,
+    });
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Falha ao iniciar acesso externo.' });
+  }
+});
+
+app.post('/api/system/remote-tunnel/stop', authenticateMiddleware, requirePermission('manage_settings'), async (req: AuthenticatedRequest, res) => {
+  try {
+    if (req.body?.disableAutoStart) {
+      saveRemoteTunnelConfig({ autoStart: false });
+    }
+    stopRemoteTunnel();
+    recordAuditLog(getDb(), {
+      module: 'SISTEMA',
+      action: 'ACESSO_EXTERNO_PARADO',
+      summary: 'Acesso externo encerrado pelo administrador',
+      userId: req.user!.id,
+      userName: req.user!.full_name,
+    });
+    const status = await getRemoteTunnelStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Falha ao parar acesso externo.' });
+  }
+});
+
+app.put('/api/system/remote-tunnel/config', authenticateMiddleware, requirePermission('manage_settings'), async (req, res) => {
+  try {
+    const body = (req.body || {}) as { autoStart?: boolean; tunnelToken?: string; customFixedUrl?: string };
+    saveRemoteTunnelConfig({
+      autoStart: body.autoStart,
+      tunnelToken: body.tunnelToken,
+      customFixedUrl: body.customFixedUrl,
+    });
+    const status = await getRemoteTunnelStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Falha ao salvar configuração de acesso externo.' });
+  }
+});
+
 // Self-Update System (Admin only)
 app.get('/api/system/updates', authenticateMiddleware, requireAdmin, (_req, res) => {
   const db = getDb();
@@ -2803,7 +3056,14 @@ app.post(
         for (const entry of rawEntries) {
           const cn = entry.entryName.replace(/\\/g, '/').replace(/^\/+/, '');
           const norm = commonPrefix && cn.startsWith(commonPrefix) ? cn.slice(commonPrefix.length) : cn;
-          if (!norm || norm.startsWith('TEC/') || norm.includes('tec_estoque.db')) {
+          if (
+            !norm ||
+            norm.startsWith('TEC/') ||
+            norm.startsWith('TEC_Dados/') ||
+            norm.startsWith('node_modules/') ||
+            norm === '.env' ||
+            norm.endsWith('.db')
+          ) {
             continue;
           }
           if (norm.toLowerCase().endsWith('controleestoquetec.exe')) {
@@ -2825,34 +3085,53 @@ app.post(
         fs.copyFileSync(pkgTarget, path.join(stagedAppDir, 'ControleEstoqueTEC.exe'));
       }
 
-      // Generate Windows atomic swap + rollback script for installed Windows executable environments
+      // Generate Windows atomic swap + auto-restart script
       const appDir = process.cwd();
       const swapBat = path.join(stageDir, 'aplicar_atualizacao_e_reiniciar.bat');
       const rollbackHint = path.join(paths.backups, backupResult.filename);
-      const scriptContent = setupExeTarget
-        ? `@echo off
-title ESTOQUE TEC - Atualizando Sistema
-timeout /t 2 /nobreak >nul
-taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1
-timeout /t 2 /nobreak >nul
-"${setupExeTarget}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-if exist "${appDir}\\iniciar_servidor.bat" (
+      const isWin = process.platform === 'win32';
+      const shortcutCommandWin = `if exist "${appDir}\\iniciar_servidor.bat" (
+  powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\ESTOQUE TEC. MOVIMENTACAO.lnk'); $s.TargetPath = '${appDir}\\iniciar_servidor.bat'; $s.WorkingDirectory = '${appDir}'; if (Test-Path '${appDir}\\ControleEstoqueTEC.exe') { $s.IconLocation = '${appDir}\\ControleEstoqueTEC.exe,0' }; $s.Save()" >nul 2>&1
+) else if exist "${appDir}\\ControleEstoqueTEC.exe" (
+  powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\ESTOQUE TEC. MOVIMENTACAO.lnk'); $s.TargetPath = '${appDir}\\ControleEstoqueTEC.exe'; $s.WorkingDirectory = '${appDir}'; $s.IconLocation = '${appDir}\\ControleEstoqueTEC.exe,0'; $s.Save()" >nul 2>&1
+) else if exist "${appDir}\\windows_scripts\\iniciar_servidor.bat" (
+  powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\ESTOQUE TEC. MOVIMENTACAO.lnk'); $s.TargetPath = '${appDir}\\windows_scripts\\iniciar_servidor.bat'; $s.WorkingDirectory = '${appDir}'; $s.Save()" >nul 2>&1
+) else (
+  powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\ESTOQUE TEC. MOVIMENTACAO.lnk'); $s.TargetPath = 'cmd.exe'; $s.Arguments = '/c npm run start'; $s.WorkingDirectory = '${appDir}'; $s.Save()" >nul 2>&1
+)`;
+      const restartCommandWin = `if exist "${appDir}\\iniciar_servidor.bat" (
   start "" "${appDir}\\iniciar_servidor.bat"
-)
-`
-        : `@echo off
-title ESTOQUE TEC - Aplicando Atualizacao Segura
-timeout /t 2 /nobreak >nul
-taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1
-timeout /t 1 /nobreak >nul
-xcopy /E /I /Y "${stagedAppDir}\\*" "${appDir}\\" >nul 2>&1
-if errorlevel 1 (
-  echo Falha ao copiar novos arquivos. Dados preservados em "${paths.root}". Backup: "${rollbackHint}".
-  exit /b 1
-)
-start "" "${appDir}\\iniciar_servidor.bat"
-`;
+) else if exist "${appDir}\\ControleEstoqueTEC.exe" (
+  start "" "${appDir}\\ControleEstoqueTEC.exe"
+) else (
+  start "" /D "${appDir}" cmd /c "npm run start"
+)`;
+      const scriptContent = setupExeTarget
+        ? `@echo off\r\ntitle ESTOQUE TEC - Atualizando Sistema\r\ntimeout /t 2 /nobreak >nul\r\ntaskkill /F /PID ${process.pid} >nul 2>&1\r\ntaskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\ntimeout /t 2 /nobreak >nul\r\nstart /wait "" "${setupExeTarget}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n${shortcutCommandWin}\r\n${restartCommandWin}\r\n`
+        : `@echo off\r\ntitle ESTOQUE TEC - Aplicando Atualizacao Segura\r\ntimeout /t 2 /nobreak >nul\r\ntaskkill /F /PID ${process.pid} >nul 2>&1\r\ntaskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\ntimeout /t 2 /nobreak >nul\r\necho TEST > "${appDir}\\.__write_test.tmp" 2>nul\r\nif exist "${appDir}\\.__write_test.tmp" (\r\n  del "${appDir}\\.__write_test.tmp" >nul 2>&1\r\n  xcopy /E /I /Y "${stagedAppDir}\\*" "${appDir}\\" >nul 2>&1\r\n) else (\r\n  powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -Wait -ArgumentList '/c xcopy /E /I /Y \\"${stagedAppDir}\\*\\" \\"${appDir}\\\\\\"'" >nul 2>&1\r\n)\r\nif errorlevel 1 (\r\n  echo Falha ao copiar novos arquivos. Dados preservados em "${paths.root}". Backup: "${rollbackHint}".\r\n  exit /b 1\r\n)\r\n${shortcutCommandWin}\r\n${restartCommandWin}\r\n`;
       fs.writeFileSync(swapBat, scriptContent, 'utf8');
+
+      // On non-Windows hosts, apply non-data staged files immediately
+      if (!isWin) {
+        const copyStagedSafely = (srcDir: string, destDir: string) => {
+          for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+            const name = entry.name;
+            if (['TEC', 'TEC_Dados', 'node_modules', '.env'].includes(name) || name.endsWith('.db')) {
+              continue;
+            }
+            const srcPath = path.join(srcDir, name);
+            const destPath = path.join(destDir, name);
+            if (entry.isDirectory()) {
+              fs.mkdirSync(destPath, { recursive: true });
+              copyStagedSafely(srcPath, destPath);
+            } else if (entry.isFile()) {
+              fs.mkdirSync(path.dirname(destPath), { recursive: true });
+              fs.copyFileSync(srcPath, destPath);
+            }
+          }
+        };
+        copyStagedSafely(stagedAppDir, appDir);
+      }
 
       // Also update version marker in settings and log update history
       db.prepare(`
@@ -2870,9 +3149,9 @@ start "" "${appDir}\\iniciar_servidor.bat"
           packageVersion,
           file.originalname,
           ext.replace('.', '').toUpperCase(),
-          'APLICADA_AGUARDANDO_REINICIO',
+          isWin ? 'APLICADA_REINICIANDO' : 'APLICADA',
           backupResult.filename,
-          `Pacote validado e preparado em ${stageDir}. Pasta de dados preservada em ${paths.root}.`,
+          `Atualização aplicada automaticamente a partir de ${stageDir}. Pasta de dados preservada em ${paths.root}.`,
           req.user!.full_name,
           now
         );
@@ -2881,15 +3160,16 @@ start "" "${appDir}\\iniciar_servidor.bat"
         module: 'SISTEMA',
         action: 'ATUALIZACAO_SISTEMA',
         entityId: Number(ins.lastInsertRowid),
-        summary: `Atualização "${file.originalname}" validada e preparada (backup: ${backupResult.filename})`,
+        summary: `Atualização "${file.originalname}" aplicada automaticamente (backup: ${backupResult.filename})`,
         userId: req.user!.id,
         userName: req.user!.full_name,
       });
 
-      writeSystemLog('INFO', 'Atualização preparada com backup automático', {
+      writeSystemLog('INFO', 'Atualização aplicada com backup automático', {
         package: file.originalname,
         backup: backupResult.filename,
         stageDir,
+        autoRestart: isWin,
       });
 
       broadcastSync('system', 'update', packageVersion, req.user!.full_name);
@@ -2902,9 +3182,26 @@ start "" "${appDir}\\iniciar_servidor.bat"
         dataDirectoryPreserved: paths.root,
         stageDir,
         swapScript: swapBat,
-        message:
-          'Pacote validado, backup completo criado e arquivos do programa preparados com segurança sem tocar na pasta de dados.',
+        autoRestarting: isWin,
+        message: isWin
+          ? 'Backup de segurança criado e atualização iniciada automaticamente. Aguarde ~5 segundos enquanto o servidor reinicia.'
+          : 'Backup de segurança criado e atualização aplicada com sucesso sem tocar na pasta de dados.',
       });
+
+      if (isWin) {
+        setTimeout(() => {
+          try {
+            const child = spawn('cmd.exe', ['/c', swapBat], {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+            });
+            child.unref();
+          } catch {
+            // fallback: script remains in stageDir
+          }
+        }, 1200);
+      }
     } catch (err) {
       // Automatic rollback in case staging failed
       try {
@@ -2965,7 +3262,14 @@ app.get('/api/system/download-windows-kit', authenticateMiddleware, requireAdmin
   for (const folder of foldersToInclude) {
     const abs = path.resolve(process.cwd(), folder);
     if (fs.existsSync(abs)) {
-      zip.addLocalFolder(abs, folder, (filename) => !filename.includes('__pycache__') && !filename.endsWith('.pyc'));
+      zip.addLocalFolder(
+        abs,
+        folder,
+        (filename) =>
+          !filename.includes('__pycache__') &&
+          !filename.endsWith('.pyc') &&
+          !filename.endsWith('seed_logsmart.json')
+      );
     }
   }
   const rootFiles = ['package.json', 'server.ts', 'index.html', 'vite.config.ts', 'tsconfig.json', '.gitignore', '.env.example', 'metadata.json', 'README.md'];
@@ -3941,6 +4245,7 @@ async function bootstrapServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         ws: process.env.DISABLE_HMR === 'true' ? false : { server },
         ...(process.env.DISABLE_HMR !== 'true' ? { hmr: { server } } : {}),
       },
@@ -3964,6 +4269,7 @@ async function bootstrapServer() {
   });
 
   const shutdown = () => {
+    stopRemoteTunnel();
     wss.close();
     wssHttps?.close();
     httpsServer?.close();
@@ -3977,6 +4283,12 @@ async function bootstrapServer() {
   server.listen(PORT, '0.0.0.0', () => {
     writeSystemLog('INFO', `Servidor ESTOQUE TEC. MOVIMENTAÇÃO iniciado na porta ${PORT}`);
     console.log(`[TEC] ESTOQUE TEC. MOVIMENTAÇÃO ativo em http://localhost:${PORT}`);
+    const tunnelCfg = getRemoteTunnelConfig();
+    if (tunnelCfg.autoStart) {
+      startRemoteTunnel(PORT).catch((err) => {
+        writeSystemLog('WARN', 'Falha ao auto-iniciar túnel externo', { error: String(err) });
+      });
+    }
   });
 
   // Start optional parallel Local LAN HTTPS listener (preserves plain HTTP on port 3000 for healthchecks)

@@ -9,7 +9,6 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(project_root / "dist"), "dist"),
-        (str(project_root / "server" / "seed_logsmart.json"), "server"),
     ],
     hiddenimports=[
         "uvicorn.logging",

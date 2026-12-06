@@ -6,18 +6,23 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  Copy,
   Download,
+  ExternalLink,
   FolderCog,
+  Globe,
   KeyRound,
   Lock,
   Palette,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Shield,
   SlidersHorizontal,
+  Square,
   Trash2,
   Upload,
   UserCheck,
@@ -55,6 +60,22 @@ interface ManagedUser {
   role: UserRole;
   permissions: PermissionKey[];
   is_active: boolean;
+}
+
+interface RemoteTunnelStatus {
+  running: boolean;
+  starting: boolean;
+  installing: boolean;
+  installed: boolean;
+  binaryPath: string | null;
+  publicUrl: string | null;
+  qrDataUrl: string | null;
+  mode: 'quick' | 'token';
+  autoStart: boolean;
+  hasToken: boolean;
+  customFixedUrl: string;
+  lastError: string | null;
+  startedAt: string | null;
 }
 
 const CATALOG_TABS: Array<{ id: CatalogType; label: string }> = [
@@ -230,6 +251,14 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   const [httpsSaving, setHttpsSaving] = useState(false);
   const [certRegenerating, setCertRegenerating] = useState(false);
 
+  // Remote Internet Tunnel (100% Free External Access)
+  const [remoteTunnel, setRemoteTunnel] = useState<RemoteTunnelStatus | null>(null);
+  const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [tunnelCopied, setTunnelCopied] = useState(false);
+  const [tunnelFixedConfigOpen, setTunnelFixedConfigOpen] = useState(false);
+  const [tunnelTokenInput, setTunnelTokenInput] = useState('');
+  const [tunnelFixedUrlInput, setTunnelFixedUrlInput] = useState('');
+
   // System Updates (Admin only)
   const [currentVersion, setCurrentVersion] = useState('2.6.0');
   const [dataDirectory, setDataDirectory] = useState('C:\\TEC_Dados');
@@ -241,8 +270,10 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
     backupFilename: string;
     dataDirectoryPreserved: string;
     swapScript?: string;
+    autoRestarting?: boolean;
     message: string;
   } | null>(null);
+  const [reconnectingAfterUpdate, setReconnectingAfterUpdate] = useState(false);
   const [confirmRollbackId, setConfirmRollbackId] = useState<number | null>(null);
   const [rollingBackId, setRollingBackId] = useState<number | null>(null);
 
@@ -297,6 +328,18 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
       }
     }
 
+    if (canSettings) {
+      try {
+        const tRes = await apiFetch<RemoteTunnelStatus>('/api/system/remote-tunnel');
+        setRemoteTunnel(tRes);
+        if (tRes.customFixedUrl) {
+          setTunnelFixedUrlInput((prev) => prev || tRes.customFixedUrl);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     if (isAdmin) {
       try {
         const updRes = await apiFetch<{
@@ -311,7 +354,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
         // ignore
       }
     }
-  }, [canResetPasswords, isAdmin]);
+  }, [canResetPasswords, canSettings, isAdmin]);
 
   useEffect(() => {
     loadAuxData();
@@ -652,6 +695,129 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
     }
   };
 
+  const handleStartRemoteTunnel = async () => {
+    setErrorMsg('');
+    setSaveFeedback('');
+    setTunnelBusy(true);
+    try {
+      const res = await apiFetch<RemoteTunnelStatus>('/api/system/remote-tunnel/start', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setRemoteTunnel(res);
+      setSaveFeedback(
+        res.publicUrl
+          ? `Acesso externo ativo! Abra o link ${res.publicUrl} de qualquer lugar.`
+          : 'Túnel de acesso externo iniciado.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao ativar acesso externo.');
+      try {
+        const st = await apiFetch<RemoteTunnelStatus>('/api/system/remote-tunnel');
+        setRemoteTunnel(st);
+      } catch {
+        // ignore
+      }
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleStopRemoteTunnel = async () => {
+    setErrorMsg('');
+    setSaveFeedback('');
+    setTunnelBusy(true);
+    try {
+      const res = await apiFetch<RemoteTunnelStatus>('/api/system/remote-tunnel/stop', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setRemoteTunnel(res);
+      setSaveFeedback('Acesso externo desligado. Apenas a rede local continua ativa.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao desligar túnel externo.');
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleToggleTunnelAutoStart = async (checked: boolean) => {
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<RemoteTunnelStatus>('/api/system/remote-tunnel/config', {
+        method: 'PUT',
+        body: JSON.stringify({ autoStart: checked }),
+      });
+      setRemoteTunnel(res);
+      setSaveFeedback(
+        checked
+          ? 'O acesso externo será ligado automaticamente quando o servidor iniciar.'
+          : 'Inicialização automática do acesso externo desativada.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao atualizar inicialização automática.');
+    }
+  };
+
+  const handleSaveTunnelTokenConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setTunnelBusy(true);
+    try {
+      const payload: { tunnelToken?: string; customFixedUrl: string } = {
+        customFixedUrl: tunnelFixedUrlInput.trim(),
+      };
+      if (tunnelTokenInput.trim()) {
+        payload.tunnelToken = tunnelTokenInput.trim();
+      } else if (!remoteTunnel?.hasToken) {
+        payload.tunnelToken = '';
+      }
+      const res = await apiFetch<RemoteTunnelStatus>('/api/system/remote-tunnel/config', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      setRemoteTunnel(res);
+      setSaveFeedback('Configuração de túnel fixo Cloudflare salva.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao salvar token do Cloudflare Tunnel.');
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleClearTunnelTokenConfig = async () => {
+    setErrorMsg('');
+    setTunnelBusy(true);
+    try {
+      const res = await apiFetch<RemoteTunnelStatus>('/api/system/remote-tunnel/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          tunnelToken: '',
+          customFixedUrl: '',
+        }),
+      });
+      setRemoteTunnel(res);
+      setTunnelTokenInput('');
+      setTunnelFixedUrlInput('');
+      setSaveFeedback('Token fixo removido. O túnel voltou para o modo rápido.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao limpar token do Cloudflare Tunnel.');
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleCopyTunnelUrl = async () => {
+    if (!remoteTunnel?.publicUrl) return;
+    try {
+      await navigator.clipboard.writeText(remoteTunnel.publicUrl);
+      setTunnelCopied(true);
+      setTimeout(() => setTunnelCopied(false), 2500);
+    } catch {
+      setSaveFeedback(`Copie este link: ${remoteTunnel.publicUrl}`);
+    }
+  };
+
   const handleApplySystemUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!updateFile) {
@@ -671,6 +837,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
         backupFilename: string;
         dataDirectoryPreserved: string;
         swapScript?: string;
+        autoRestarting?: boolean;
         message: string;
       }>('/api/system/update', {
         method: 'POST',
@@ -679,8 +846,31 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
       setUpdateResultInfo(res);
       setSaveFeedback(res.message);
       setUpdateFile(null);
-      await loadAuxData();
-      onRefreshAll();
+
+      if (res.autoRestarting) {
+        setReconnectingAfterUpdate(true);
+        const startAt = Date.now();
+        const checkHealth = async () => {
+          if (Date.now() - startAt > 30000) {
+            setReconnectingAfterUpdate(false);
+            return;
+          }
+          try {
+            const h = await fetch('/api/health', { cache: 'no-store' });
+            if (h.ok) {
+              window.location.reload();
+              return;
+            }
+          } catch {
+            // server still restarting
+          }
+          setTimeout(checkHealth, 1200);
+        };
+        setTimeout(checkHealth, 3500);
+      } else {
+        await loadAuxData();
+        onRefreshAll();
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Falha na atualização do sistema.');
       await loadAuxData();
@@ -1527,6 +1717,212 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
 
       {subTab === 'rede' && (
         <div className="space-y-4">
+          {/* Acesso Externo pela Internet */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display font-semibold text-base flex items-center gap-2">
+                  <Globe className="w-5 h-5 text-blue-600" />
+                  Acesso Externo pela Internet (Fora da Rede Local)
+                </h3>
+                <p className="text-slate-500 mt-0.5">
+                  Acesse o sistema pelo 4G/5G ou de qualquer outro local sem precisar abrir portas no roteador. Já funciona com <strong>HTTPS + câmera do celular</strong>.
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-md font-semibold ${
+                  remoteTunnel?.running
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                {remoteTunnel?.running ? 'Online na Internet' : 'Desligado'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!remoteTunnel?.running ? (
+                <button
+                  type="button"
+                  disabled={!canSettings || tunnelBusy}
+                  onClick={handleStartRemoteTunnel}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-white disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--tec-button-bg)' }}
+                >
+                  {tunnelBusy ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Play className="w-4 h-4" />
+                  )}
+                  {tunnelBusy
+                    ? 'Conectando túnel externo...'
+                    : 'Ativar Acesso Externo'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSettings || tunnelBusy}
+                  onClick={handleStopRemoteTunnel}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
+                >
+                  <Square className="w-4 h-4" />
+                  Desligar Túnel
+                </button>
+              )}
+
+              {canSettings && (
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(remoteTunnel?.autoStart)}
+                    onChange={(e) => handleToggleTunnelAutoStart(e.target.checked)}
+                  />
+                  Iniciar acesso externo automaticamente ao ligar o servidor
+                </label>
+              )}
+            </div>
+
+            {!remoteTunnel?.installed && !remoteTunnel?.running && (
+              <div className="text-[11px] text-slate-500">
+                Na primeira ativação, o sistema baixa automaticamente o conector oficial da Cloudflare (<code>cloudflared</code>) para a pasta segura de ferramentas.
+              </div>
+            )}
+
+            {remoteTunnel?.lastError && (
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200">
+                <strong>Aviso do túnel:</strong> {remoteTunnel.lastError}
+              </div>
+            )}
+
+            {remoteTunnel?.running && remoteTunnel?.publicUrl && (
+              <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900 flex flex-col sm:flex-row items-center gap-4">
+                {remoteTunnel.qrDataUrl && (
+                  <img
+                    src={remoteTunnel.qrDataUrl}
+                    alt="QR Code Acesso Externo Internet"
+                    className="w-36 h-36 border border-emerald-200 rounded-lg bg-white p-1 shrink-0"
+                  />
+                )}
+                <div className="space-y-2 flex-1 min-w-0 w-full">
+                  <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                    Link público ativo (abra no celular ou PC fora da empresa):
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={remoteTunnel.publicUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 font-mono font-semibold text-blue-700 dark:text-blue-300 underline break-all"
+                    >
+                      {remoteTunnel.publicUrl}
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyTunnelUrl}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 font-medium hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                    >
+                      {tunnelCopied ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      {tunnelCopied ? 'Link Copiado!' : 'Copiar Link'}
+                    </button>
+                  </div>
+                  {remoteTunnel.mode === 'quick' && (
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      No modo rápido, o endereço muda quando o servidor é desligado/reiniciado. Se quiser um endereço fixo que nunca muda, veja a opção abaixo.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setTunnelFixedConfigOpen((prev) => !prev)}
+                className="font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                {tunnelFixedConfigOpen
+                  ? '▾ Ocultar opções para endereço fixo'
+                  : '▸ Opções para Endereço Fixo (Tailscale ou Cloudflare Token)'}
+              </button>
+
+              {tunnelFixedConfigOpen && (
+                <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">
+                      Alternativa 1: Tailscale (Endereço Fixo Sempre Igual)
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300">
+                      Ideal se você não quer que o link mude nunca e quer privacidade total só nos seus aparelhos:
+                    </p>
+                    <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                      <li>Instale o app <strong>Tailscale</strong> no PC servidor e no seu celular/notebook.</li>
+                      <li>Entre com a mesma conta Google ou Microsoft nos dois aparelhos.</li>
+                      <li>
+                        Pronto: acesse de qualquer 4G/Wi-Fi externo usando o IP fixo do servidor no Tailscale (ex.: <code>http://100.x.x.x:{networkInfo?.port || 3000}</code>).
+                      </li>
+                    </ol>
+                  </div>
+
+                  {canSettings && (
+                    <form
+                      onSubmit={handleSaveTunnelTokenConfig}
+                      className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-2"
+                    >
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">
+                        Alternativa 2: Cloudflare Tunnel Fixo (Opcional — Token)
+                      </div>
+                      <input
+                        type="password"
+                        value={tunnelTokenInput}
+                        onChange={(e) => setTunnelTokenInput(e.target.value)}
+                        placeholder={
+                          remoteTunnel?.hasToken
+                            ? 'Token já configurado (cole outro apenas se quiser trocar)'
+                            : 'Cole o Token do Cloudflare Zero Trust (opcional)'
+                        }
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                      />
+                      <input
+                        type="url"
+                        value={tunnelFixedUrlInput}
+                        onChange={(e) => setTunnelFixedUrlInput(e.target.value)}
+                        placeholder="URL fixa configurada (ex.: https://estoque.seudominio.com)"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="submit"
+                          disabled={tunnelBusy}
+                          className="px-3 py-1.5 rounded-lg font-medium text-white disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--tec-button-bg)' }}
+                        >
+                          Salvar Túnel Fixo
+                        </button>
+                        {remoteTunnel?.hasToken && (
+                          <button
+                            type="button"
+                            disabled={tunnelBusy}
+                            onClick={handleClearTunnelTokenConfig}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium"
+                          >
+                            Voltar ao Modo Rápido
+                          </button>
+                        )}
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
               <h3 className="font-display font-semibold text-base flex items-center gap-2">
@@ -1834,9 +2230,21 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
             </form>
 
             {updateResultInfo && (
-              <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 space-y-1.5">
-                <div className="font-semibold text-blue-900 dark:text-blue-200">
-                  Atualização preparada para v{updateResultInfo.version}
+              <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-blue-900 dark:text-blue-200">
+                    {reconnectingAfterUpdate
+                      ? `Aplicando atualização v${updateResultInfo.version} e reiniciando o sistema automaticamente...`
+                      : `Atualização aplicada para v${updateResultInfo.version}`}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${reconnectingAfterUpdate ? 'animate-spin' : ''}`} />
+                    {reconnectingAfterUpdate ? 'Aguardando reinício...' : 'Recarregar Sistema'}
+                  </button>
                 </div>
                 <div>
                   Backup preventivo criado: <code className="font-mono">{updateResultInfo.backupFilename}</code>
@@ -1845,8 +2253,8 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                   Pasta de dados preservada: <code className="font-mono">{updateResultInfo.dataDirectoryPreserved}</code>
                 </div>
                 {updateResultInfo.swapScript && (
-                  <div>
-                    Script de troca segura no Windows:{' '}
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Fallback manual (apenas se não reiniciar em 10s):{' '}
                     <code className="font-mono break-all">{updateResultInfo.swapScript}</code>
                   </div>
                 )}

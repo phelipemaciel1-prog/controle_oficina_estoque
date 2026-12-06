@@ -17,6 +17,7 @@ import {
   Plus,
   Printer,
   QrCode,
+  Receipt,
   RotateCcw,
   Search,
   Square,
@@ -43,6 +44,7 @@ import {
   type StockColumnsAdminConfig,
 } from '../types';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
+import { BatchFiscalModal } from './BatchFiscalModal';
 import { ColumnConfiguratorModal } from './ColumnConfiguratorModal';
 
 interface StockDashboardProps {
@@ -120,6 +122,8 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   const [markSaving, setMarkSaving] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingBatch, setDeletingBatch] = useState(false);
+  const [batchFiscalOpen, setBatchFiscalOpen] = useState(false);
+  const [batchFeedback, setBatchFeedback] = useState('');
   const [labelModalItems, setLabelModalItems] = useState<Equipment[]>([]);
   const [labelInitialMode, setLabelInitialMode] = useState<'BARCODE' | 'QR'>('BARCODE');
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -139,6 +143,7 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   const canCreate = isAdmin || user.permissions.includes('create_stock');
   const canEdit = isAdmin || user.permissions.includes('edit_stock');
   const canBatch = isAdmin || user.permissions.includes('batch_edit');
+  const canFiscal = isAdmin || user.permissions.includes('manage_fiscal');
   const canDelete = isAdmin || user.permissions.includes('delete_stock');
   const canExport = isAdmin || user.permissions.includes('export_reports');
   const canPrint = isAdmin || user.permissions.includes('print_reports');
@@ -923,6 +928,17 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
                     Editar Lote ({selectedRgs.length})
                   </button>
                 )}
+                {canFiscal && (
+                  <button
+                    type="button"
+                    onClick={() => setBatchFiscalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 whitespace-nowrap"
+                    title="Anexar NF (XML, Chave e PDF) para todos os equipamentos selecionados"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    Anexar NF em Lote ({selectedRgs.length})
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleOpenBatchLabels('BARCODE')}
@@ -967,6 +983,15 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {batchFeedback && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-sm text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+          <span>{batchFeedback}</span>
+          <button type="button" onClick={() => setBatchFeedback('')} className="text-emerald-700 dark:text-emerald-300">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-sm text-red-700 dark:text-red-300">
@@ -1608,6 +1633,18 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
         equipments={labelModalItems}
         company={company}
         initialViewMode={labelInitialMode}
+      />
+
+      <BatchFiscalModal
+        open={batchFiscalOpen}
+        selectedRgs={selectedRgs}
+        onClose={() => setBatchFiscalOpen(false)}
+        onSuccess={(count, nfLabel) => {
+          setBatchFiscalOpen(false);
+          setSelectedRgs([]);
+          setBatchFeedback(`${nfLabel} anexada com sucesso para ${count} equipamento(s)!`);
+          loadEquipments();
+        }}
       />
     </div>
   );

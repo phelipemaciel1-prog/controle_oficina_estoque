@@ -60,12 +60,7 @@ export const DEFAULT_FEATURE_TOGGLES: FeatureTogglesConfig = {
   backupReminder: true,
 };
 
-export const DEFAULT_TECHNICIANS: string[] = [
-  'TÉCNICO 01',
-  'TÉCNICO 02',
-  'EQUIPE REFRIGERAÇÃO',
-  'EQUIPE PINTURA / ESTÉTICA',
-];
+export const DEFAULT_TECHNICIANS: string[] = [];
 
 export const DEFAULT_REFRIGERATION_CHECKLIST: string[] = [
   'Teste de Pressão / Estanqueidade',
@@ -483,12 +478,7 @@ export function getRowSituationStyle(
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
-  cdds: [
-    'CDD GAMA',
-    'CDD BRASILIA',
-    'CDD GOIANIA',
-    'CDD ANAPOLIS',
-  ],
+  cdds: [],
   pareceres: [
     'AGUARDANDO DIAGNÓSTICO',
     'HIGIENIZAÇÃO',
@@ -535,63 +525,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     'CONCLUIDO',
     'CANCELADO / SUCATA',
   ],
-  marcas: [
-    'AMBEV',
-    'AMBEV BIMARCA',
-    'ANTARCTICA',
-    'BECKS',
-    'BIMARCA',
-    'BIMARCA ALL BLACK',
-    'BIMARCA ALL BLACK CONECT',
-    'BOHEMIA',
-    'BRAHMA',
-    'BRAHMA (É UM BEATS)',
-    'BRAHMA DUPLO MALTE',
-    'BUDWEISER',
-    'BUDWEISER VERMELHO',
-    'CERV ANTARCTICA',
-    'COLORADO',
-    'CORONA',
-    'CORONA CONECTIVIDADE',
-    'FLYING FISH CONECTIVIDADE',
-    'FUSION ENERGY',
-    'GUAR.ANTARC',
-    'GUARANA',
-    'GUARANÁ ANTARCTICA',
-    'MICHELOB CONECTIVIDADE',
-    'ORIGINAL',
-    'ORIGINAL CONECTIVIDADE',
-    'PATAGONIA',
-    'PEPSI',
-    'PEPSI ARGENTINA',
-    'PEPSI BLACK',
-    'PEPSI COLA',
-    'SERRAMALTE',
-    'SKOL',
-    'SKOL BEATS',
-    'SKOL BEATS PRETO',
-    'SKOL BEATS PRETO CONECTIVIDADE',
-    'SKOL OLIMPIADAS',
-    'SPATEN',
-    'SPATEN CONECTIVIDADE',
-    'STELLA ARTOIS',
-    'STELLA ARTOIS CONECTIVIDADE',
-    'SUCOS DO BEM',
-    'TRIMARCA',
-    '(Não encontrado)',
-  ],
-  modelos: [
-    'VN28R',
-    'VN28RCD064',
-    'VN50R',
-    'VN50',
-    'VB40',
-    'VB43',
-    'VB65',
-    'VCV40',
-    'VCRD560',
-    'CHOPP',
-  ],
+  marcas: [],
+  modelos: [],
   bloquearOsDuplicada: true,
   itensPorPaginaPadrao: 15,
   tituloSistema: 'CONTROLE DE OFICINA TEC. MOV.',
@@ -667,4 +602,4 @@ export const CHECKLIST_PARTS: string[] = [
   'SUCATA (NÃO ENVIA PEÇA)',
 ];
 
-export const INITIAL_PARTS = CHECKLIST_PARTS;
+export const INITIAL_PARTS: string[] = [];

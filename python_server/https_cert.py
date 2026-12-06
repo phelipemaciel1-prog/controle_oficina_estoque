@@ -84,7 +84,7 @@ def ensure_local_https_certificate(force_regenerate: bool = False) -> Dict[str, 
 
     subject = issuer = x509.Name([
         x509.NameAttribute(NameOID.COMMON_NAME, "ESTOQUE TEC Local LAN"),
-        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "REFRIMAXX TEC"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "ESTOQUE TEC"),
         x509.NameAttribute(NameOID.COUNTRY_NAME, "BR"),
     ])
 

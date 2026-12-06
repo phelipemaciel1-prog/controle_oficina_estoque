@@ -63,9 +63,9 @@ export const BarcodeLabelModal: React.FC<BarcodeLabelModalProps> = ({
 
   const [headerText, setHeaderText] = useState<string>(() => {
     try {
-      return localStorage.getItem(HEADER_STORAGE_KEY) || 'REFRIMAXX - Brasília';
+      return localStorage.getItem(HEADER_STORAGE_KEY) || company?.name || 'ESTOQUE TEC.';
     } catch {
-      return 'REFRIMAXX - Brasília';
+      return company?.name || 'ESTOQUE TEC.';
     }
   });
   const [viewMode, setViewMode] = useState<LabelViewMode>(initialViewMode);
@@ -246,7 +246,7 @@ export const BarcodeLabelModal: React.FC<BarcodeLabelModalProps> = ({
               />
             )}
             <span className={`${compactPimaco ? fontClasses.header : 'text-xs'} font-black uppercase tracking-tight truncate`}>
-              {headerText || 'REFRIMAXX - Brasília'}
+              {headerText || company?.name || 'ESTOQUE TEC.'}
             </span>
           </div>
           {eq.cdd && (
@@ -515,7 +515,7 @@ export const BarcodeLabelModal: React.FC<BarcodeLabelModalProps> = ({
                 type="text"
                 value={headerText}
                 onChange={(e) => handleHeaderChange(e.target.value)}
-                placeholder="REFRIMAXX - Brasília"
+                placeholder={company?.name || 'ESTOQUE TEC.'}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-semibold"
               />
             </div>
