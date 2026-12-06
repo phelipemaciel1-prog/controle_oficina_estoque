@@ -3788,6 +3788,12 @@ def _write_active_port() -> None:
         _write_system_log("WARN", "Não foi possível registrar a porta do servidor", str(exc))
 
 
+def _ensure_stdio_streams() -> None:
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name, None) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+
+
 def _start_https_parallel_thread():
     https_cfg = _get_https_config()
     if not https_cfg["enabled"] or https_cfg["port"] == PORT:
@@ -3810,6 +3816,7 @@ def _start_https_parallel_thread():
 
 
 if __name__ == "__main__":
+    _ensure_stdio_streams()
     atexit.register(_stop_remote_tunnel)
     _write_active_port()
     threading.Thread(target=_backup_scheduler_loop, name="backup-scheduler", daemon=True).start()

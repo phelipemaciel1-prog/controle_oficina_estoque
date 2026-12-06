@@ -264,7 +264,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   const [tunnelFixedUrlInput, setTunnelFixedUrlInput] = useState('');
 
   // System Updates (Admin only)
-  const [currentVersion, setCurrentVersion] = useState('2.8.3');
+  const [currentVersion, setCurrentVersion] = useState('2.8.4');
   const [dataDirectory, setDataDirectory] = useState('C:\\TEC_Dados');
   const [updatesHistory, setUpdatesHistory] = useState<SystemUpdateEntry[]>([]);
   const [updateFile, setUpdateFile] = useState<File | null>(null);
@@ -361,7 +361,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
           dataDirectory: string;
           updates: SystemUpdateEntry[];
         }>('/api/system/updates');
-        setCurrentVersion(updRes.currentVersion || '2.8.3');
+        setCurrentVersion(updRes.currentVersion || '2.8.4');
         setDataDirectory(updRes.dataDirectory || 'C:\\TEC_Dados');
         setUpdatesHistory(updRes.updates || []);
       } catch {
@@ -2271,7 +2271,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
             <form onSubmit={handleApplySystemUpdate} className="space-y-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30">
               <div className="font-semibold text-sm">Selecionar pacote de atualização (.zip ou .exe)</div>
               <p className="text-[11px] text-slate-500">
-                Use o arquivo da Release chamado <code>ControleEstoqueTEC-Windows-x64.zip</code> ou <code>EstoqueTec_Setup_v2.8.3.exe</code>; não use “Source code (zip)”.
+                Use o arquivo da Release chamado <code>ControleEstoqueTEC-Windows-x64.zip</code> ou o Setup da versão atual; não use “Source code (zip)”.
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <input
