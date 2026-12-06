@@ -173,6 +173,7 @@ const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     'manage_attachments',
   ],
   CONSULTA: ['view_stock', 'export_reports', 'print_reports', 'view_oficina'],
+  AUDITOR: [],
 };
 
 export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
@@ -263,7 +264,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   const [tunnelFixedUrlInput, setTunnelFixedUrlInput] = useState('');
 
   // System Updates (Admin only)
-  const [currentVersion, setCurrentVersion] = useState('2.7.4');
+  const [currentVersion, setCurrentVersion] = useState('2.8.0');
   const [dataDirectory, setDataDirectory] = useState('C:\\TEC_Dados');
   const [updatesHistory, setUpdatesHistory] = useState<SystemUpdateEntry[]>([]);
   const [updateFile, setUpdateFile] = useState<File | null>(null);
@@ -359,7 +360,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
           dataDirectory: string;
           updates: SystemUpdateEntry[];
         }>('/api/system/updates');
-        setCurrentVersion(updRes.currentVersion || '2.7.4');
+        setCurrentVersion(updRes.currentVersion || '2.8.0');
         setDataDirectory(updRes.dataDirectory || 'C:\\TEC_Dados');
         setUpdatesHistory(updRes.updates || []);
       } catch {
@@ -1447,6 +1448,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                       <option value="TECNICO">TÉCNICO (Oficina / Celular)</option>
                       <option value="SUPERVISOR">SUPERVISOR</option>
                       <option value="CONSULTA">CONSULTA</option>
+                      <option value="AUDITOR">AUDITOR (somente Auditoria Campo)</option>
                       {isAdmin && <option value="ADMINISTRADOR">ADMINISTRADOR</option>}
                     </select>
                     <button
@@ -2523,6 +2525,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                   <option value="TECNICO">TÉCNICO (Oficina / Celular)</option>
                   <option value="SUPERVISOR">SUPERVISOR</option>
                   <option value="CONSULTA">CONSULTA</option>
+                  <option value="AUDITOR">AUDITOR (somente Auditoria Campo)</option>
                   {isAdmin && <option value="ADMINISTRADOR">ADMINISTRADOR</option>}
                 </select>
               </div>

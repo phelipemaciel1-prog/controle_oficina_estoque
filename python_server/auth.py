@@ -84,7 +84,14 @@ ROLE_DEFAULT_PERMISSIONS = {
         "manage_attachments",
     ],
     "CONSULTA": ["view_stock", "export_reports", "print_reports", "view_oficina"],
+    "AUDITOR": [],
 }
+
+def auditor_may_access_path(path: str) -> bool:
+    return path in ("/api/auth/me", "/api/auth/logout") or path.startswith("/api/audit/")
+
+def may_join_sync(role: str) -> bool:
+    return role != "AUDITOR"
 
 
 def hash_password(password: str) -> str:

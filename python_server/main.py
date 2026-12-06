@@ -35,7 +35,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from auth import ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS, generate_token, hash_password, resolve_permissions, verify_password
+from auth import ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS, auditor_may_access_path, generate_token, hash_password, may_join_sync, resolve_permissions, verify_password
 from database import (
     APP_VERSION,
     ALL_EQUIPMENT_COLUMNS,
@@ -62,6 +62,16 @@ from paths import (
     resolve_safe_subpath,
     save_configured_root,
     set_backup_directory,
+)
+from audit_store import (
+    attachment_path as get_audit_attachment_path,
+    audit_directory,
+    create_backup as create_audit_backup,
+    get_config as get_audit_config,
+    list_records as list_audit_records,
+    move_directory as move_audit_directory,
+    save_config as save_audit_config,
+    save_record as save_audit_record,
 )
 
 import argparse
@@ -169,6 +179,8 @@ def get_current_user(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Sessão inválida ou expirada.")
     if not row["is_active"]:
         raise HTTPException(status_code=403, detail="Usuário bloqueado.")
+    if row["role"] == "AUDITOR" and not auditor_may_access_path(request.url.path):
+        raise HTTPException(status_code=403, detail="O perfil Auditor possui acesso exclusivo ao módulo Auditoria Campo.")
     return {
         "id": row["id"],
         "username": row["username"],
@@ -204,6 +216,23 @@ def require_admin(user: Dict[str, Any] = Depends(get_current_user)):
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
+    token = ws.query_params.get("token", "").strip()
+    conn = get_connection()
+    row = conn.execute("""
+        SELECT u.role, u.is_active, s.expires_at FROM sessions s
+        JOIN users u ON u.id=s.user_id WHERE s.token=?
+    """, (token,)).fetchone()
+    conn.close()
+    expired = True
+    if row:
+        try:
+            expires_at = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
+            expired = expires_at < datetime.now(timezone.utc)
+        except ValueError:
+            expired = True
+    if not row or not row["is_active"] or not may_join_sync(row["role"]) or expired:
+        await ws.close(code=1008)
+        return
     await ws_manager.connect(ws)
     try:
         while True:
@@ -2735,6 +2764,66 @@ async def rollback_system_update(uid: int, user: Dict[str, Any] = Depends(requir
     conn.close()
     await ws_manager.broadcast("backups", "restore", row["backup_filename"], user["full_name"])
     return {"ok": True, "restoredBackup": row["backup_filename"]}
+
+
+def require_audit_access(user: Dict[str, Any] = Depends(get_current_user)):
+    if user["role"] not in ("AUDITOR", "SUPERVISOR", "ADMINISTRADOR"):
+        raise HTTPException(status_code=403, detail="Acesso restrito ao Auditor, Supervisor ou Administrador.")
+    return user
+
+
+@app.get("/api/audit/config")
+def get_audit_settings(user: Dict[str, Any] = Depends(require_audit_access)):
+    return {"config": get_audit_config(), "directory": str(audit_directory())}
+
+
+@app.put("/api/audit/config")
+def put_audit_settings(payload: Dict[str, Any], user: Dict[str, Any] = Depends(require_audit_access)):
+    if user["role"] not in ("ADMINISTRADOR", "SUPERVISOR"):
+        raise HTTPException(status_code=403, detail="Somente Administrador ou Supervisor pode configurar a auditoria.")
+    save_audit_config(payload)
+    return {"ok": True}
+
+
+@app.put("/api/audit/directory")
+def put_audit_directory(payload: Dict[str, Any], user: Dict[str, Any] = Depends(require_audit_access)):
+    if user["role"] not in ("ADMINISTRADOR", "SUPERVISOR"):
+        raise HTTPException(status_code=403, detail="Somente Administrador ou Supervisor pode alterar a pasta da auditoria.")
+    try:
+        return {"directory": move_audit_directory(str(payload.get("directory", "")))}
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/audit/records")
+def get_audit_records(from_date: str = Query("", alias="from"), to_date: str = Query("", alias="to"),
+                      pdv: str = "", user: Dict[str, Any] = Depends(require_audit_access)):
+    return {"records": list_audit_records({"from": from_date, "to": to_date, "pdv": pdv})}
+
+@app.post("/api/audit/backup", status_code=201)
+def post_audit_backup(user: Dict[str, Any] = Depends(require_audit_access)):
+    if user["role"] not in ("ADMINISTRADOR", "SUPERVISOR"):
+        raise HTTPException(status_code=403, detail="Somente Administrador ou Supervisor pode criar backups.")
+    try:
+        return {"filename": create_audit_backup(), "directory": str(audit_directory() / "backups")}
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/audit/records", status_code=201)
+def post_audit_record(payload: Dict[str, Any], user: Dict[str, Any] = Depends(require_audit_access)):
+    try:
+        return {"id": save_audit_record(payload, user["full_name"])}
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/audit/attachments/{attachment_id}")
+def get_audit_attachment(attachment_id: int, user: Dict[str, Any] = Depends(require_audit_access)):
+    attachment = get_audit_attachment_path(attachment_id)
+    if not attachment or not attachment[0].is_file():
+        raise HTTPException(status_code=404, detail="Foto não encontrada.")
+    return FileResponse(attachment[0], media_type=attachment[2], filename=attachment[1])
 
 
 @app.get("/api/audit-logs")

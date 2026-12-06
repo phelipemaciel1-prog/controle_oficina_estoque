@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bell,
   ClipboardCheck,
+  ClipboardList,
   FileClock,
   FileSpreadsheet,
   FileText,
@@ -23,6 +24,7 @@ import {
 import { AlertsDrawer } from './components/AlertsDrawer';
 import { AuditLogModal } from './components/AuditLogModal';
 import { EquipmentDetailModal } from './components/EquipmentDetailModal';
+import { FieldAuditView } from './components/FieldAuditView';
 import { ExitsView } from './components/ExitsView';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { ImportView } from './components/ImportView';
@@ -47,6 +49,7 @@ import type {
 type NavTab =
   | 'estoque'
   | 'oficina'
+  | 'auditoria'
   | 'importar'
   | 'scanner'
   | 'inventario'
@@ -200,6 +203,9 @@ export default function App() {
         setUser(res.user);
         if (res.user.role === 'TECNICO') {
           setActiveTab('oficina');
+        } else if (res.user.role === 'AUDITOR') {
+          setActiveTab('auditoria');
+          return;
         }
         return loadAuthenticatedContext(res.user.id, res.user.role);
       })
@@ -223,14 +229,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.role === 'AUDITOR') return;
     loadAlerts();
     const interval = window.setInterval(loadAlerts, 60000);
     return () => window.clearInterval(interval);
   }, [user, syncTrigger, loadAlerts]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.role === 'AUDITOR') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -241,7 +247,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [user]);
 
-  const { connected: wsConnected } = useLiveSync(Boolean(user), () => {
+  const { connected: wsConnected } = useLiveSync(Boolean(user && user.role !== 'AUDITOR'), () => {
     setSyncTrigger((n) => n + 1);
     loadAuthenticatedContext();
   });
@@ -281,7 +287,8 @@ export default function App() {
 
   const toggleQuickDarkMode = async () => {
     const next: ThemeSettings = { ...theme, mode: theme.mode === 'dark' ? 'light' : 'dark' };
-    await persistPersonalTheme(next);
+    if (user?.role === 'AUDITOR') setTheme(next);
+    else await persistPersonalTheme(next);
   };
 
   if (!authChecked) {
@@ -300,15 +307,19 @@ export default function App() {
           setUser(u);
           if (u.role === 'TECNICO') {
             setActiveTab('oficina');
+          } else if (u.role === 'AUDITOR') {
+            setActiveTab('auditoria');
           }
-          loadAuthenticatedContext(u.id, u.role);
+          if (u.role !== 'AUDITOR') loadAuthenticatedContext(u.id, u.role);
         }}
       />
     );
   }
 
   const isAdmin = user.role === 'ADMINISTRADOR';
+  const isAuditor = user.role === 'AUDITOR';
   const isTecnico = user.role === 'TECNICO';
+  const isFullAccess = isAdmin || user.role === 'SUPERVISOR';
   const hasPerm = (p: AuthUser['permissions'][number]) => isAdmin || user.permissions.includes(p);
 
   const allNavItems: Array<{
@@ -317,29 +328,30 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
   }> = [
-    { id: 'estoque', label: 'Painel de Estoque', icon: LayoutDashboard, visible: !isTecnico },
-    { id: 'oficina', label: 'Oficina (OS)', icon: Wrench, visible: hasPerm('view_oficina') },
+    { id: 'estoque', label: 'Painel de Estoque', icon: LayoutDashboard, visible: !isTecnico && !isAuditor },
+    { id: 'auditoria', label: 'Auditoria Campo', icon: ClipboardList, visible: isAuditor || isFullAccess },
+    { id: 'oficina', label: 'Oficina (OS)', icon: Wrench, visible: !isAuditor && hasPerm('view_oficina') },
     {
       id: 'importar',
       label: 'Importar Log Smart',
       icon: FileSpreadsheet,
-      visible: !isTecnico && (hasPerm('import_logsmart') || hasPerm('approve_import')),
+      visible: !isAuditor && !isTecnico && (hasPerm('import_logsmart') || hasPerm('approve_import')),
     },
-    { id: 'scanner', label: 'Scanner / OCR', icon: ScanBarcode, visible: !isTecnico },
-    { id: 'inventario', label: 'Inventário', icon: ClipboardCheck, visible: !isTecnico },
-    { id: 'sucatas', label: 'Sucatas & Fiscal', icon: Recycle, visible: !isTecnico },
-    { id: 'saidas', label: 'Histórico de Saídas', icon: History, visible: !isTecnico },
+    { id: 'scanner', label: 'Scanner / OCR', icon: ScanBarcode, visible: !isTecnico && !isAuditor },
+    { id: 'inventario', label: 'Inventário', icon: ClipboardCheck, visible: !isTecnico && !isAuditor },
+    { id: 'sucatas', label: 'Sucatas & Fiscal', icon: Recycle, visible: !isTecnico && !isAuditor },
+    { id: 'saidas', label: 'Histórico de Saídas', icon: History, visible: !isTecnico && !isAuditor },
     {
       id: 'relatorios',
       label: 'Relatórios & PDF',
       icon: FileText,
-      visible: !isTecnico && (hasPerm('export_reports') || hasPerm('print_reports')),
+      visible: !isTecnico && !isAuditor && (hasPerm('export_reports') || hasPerm('print_reports')),
     },
     {
       id: 'configuracoes',
       label: isTecnico ? 'Cores do Painel' : 'Configurações & Backup',
       icon: Settings,
-      visible: true,
+      visible: !isAuditor,
     },
   ];
 
@@ -365,6 +377,7 @@ export default function App() {
               TEC
             </div>
           )}
+
           <div className="min-w-0">
             <div className="font-display font-bold text-xs leading-tight truncate" title="ESTOQUE TEC. MOVIMENTAÇÃO">
               ESTOQUE TEC. MOVIMENTAÇÃO
@@ -399,12 +412,12 @@ export default function App() {
         <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs">
           <div className="flex items-center justify-between px-2 py-1 rounded bg-slate-100 dark:bg-slate-800/60">
             <span className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
-              {wsConnected ? (
+              {isAuditor ? <ClipboardList className="w-3.5 h-3.5 text-blue-600" /> : wsConnected ? (
                 <Wifi className="w-3.5 h-3.5 text-emerald-600" />
               ) : (
                 <WifiOff className="w-3.5 h-3.5 text-amber-600" />
               )}
-              {wsConnected ? 'Sincronizado (Wi-Fi)' : 'Reconectando...'}
+              {isAuditor ? 'Dados de auditoria isolados' : wsConnected ? 'Sincronizado (Wi-Fi)' : 'Reconectando...'}
             </span>
             <button
               type="button"
@@ -445,7 +458,7 @@ export default function App() {
             </h1>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {!isTecnico && (
+            {!isTecnico && !isAuditor && (
               <>
                 <button
                   type="button"
@@ -490,13 +503,13 @@ export default function App() {
 
             <div className="flex items-center gap-2 md:hidden">
               <span className="text-[11px] font-mono text-slate-500 hidden sm:inline">{user.username}</span>
-              <button
+              {!isAuditor && <button
                 type="button"
                 onClick={toggleQuickDarkMode}
                 className="p-2 rounded-lg border border-slate-200 dark:border-slate-700"
               >
                 {theme.mode === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              </button>
+              </button>}
             </div>
           </div>
         </header>
@@ -520,6 +533,8 @@ export default function App() {
               }}
             />
           )}
+
+          {activeTab === 'auditoria' && (isAuditor || isFullAccess) && <FieldAuditView user={user} />}
 
           {activeTab === 'oficina' && hasPerm('view_oficina') && (
             <OficinaView
@@ -615,8 +630,10 @@ export default function App() {
       </div>
 
       {/* Mobile Bottom Navigation */}
-      <nav className={`no-print md:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid ${isTecnico ? 'grid-cols-3' : 'grid-cols-5'} h-16`}>
-        {(isTecnico
+      <nav className={`no-print md:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid ${isAuditor ? 'grid-cols-2' : isTecnico ? 'grid-cols-3' : 'grid-cols-5'} h-16`}>
+        {(isAuditor
+          ? [{ id: 'auditoria' as NavTab, label: 'Auditoria', icon: ClipboardList }]
+          : isTecnico
           ? [
               { id: 'oficina' as NavTab, label: 'Oficina', icon: Wrench },
               { id: 'configuracoes' as NavTab, label: 'Cores', icon: Settings },
@@ -647,7 +664,7 @@ export default function App() {
             </button>
           );
         })}
-        {isTecnico ? (
+        {isTecnico || isAuditor ? (
           <button
             type="button"
             onClick={handleLogout}
@@ -669,7 +686,7 @@ export default function App() {
       </nav>
 
       {/* Mobile More Drawer */}
-      {mobileMoreOpen && !isTecnico && (
+      {mobileMoreOpen && !isTecnico && !isAuditor && (
         <div className="md:hidden fixed inset-0 z-40 bg-slate-950/50 flex items-end">
           <div className="w-full bg-white dark:bg-slate-900 rounded-t-2xl p-4 space-y-2 border-t border-slate-200 dark:border-slate-800">
             <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
@@ -679,6 +696,12 @@ export default function App() {
               </button>
             </div>
             {[
+              {
+                id: 'auditoria' as NavTab,
+                label: 'Auditoria Campo',
+                icon: ClipboardList,
+                visible: isFullAccess,
+              },
               {
                 id: 'oficina' as NavTab,
                 label: 'Oficina (Controle de OS)',

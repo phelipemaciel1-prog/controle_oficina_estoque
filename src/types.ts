@@ -1,4 +1,4 @@
-export type UserRole = 'ADMINISTRADOR' | 'SUPERVISOR' | 'OPERADOR' | 'TECNICO' | 'CONSULTA';
+export type UserRole = 'ADMINISTRADOR' | 'SUPERVISOR' | 'OPERADOR' | 'TECNICO' | 'CONSULTA' | 'AUDITOR';
 
 export type PermissionKey =
   | 'view_stock'

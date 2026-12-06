@@ -14,10 +14,12 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   ALL_PERMISSIONS,
+  auditorMayAccessPath,
   type AuthenticatedRequest,
   extractTokenFromRequest,
   generateSessionToken,
   hashPassword,
+  mayJoinSync,
   requireAdmin,
   requireAnyPermission,
   requirePermission,
@@ -67,6 +69,15 @@ import {
   createLogSmartImportVersion,
   resolveImportDiff,
 } from './server/xlsxDiff.ts';
+import {
+  createAuditBackup,
+  getAuditConfig,
+  getAuditAttachment,
+  listAuditRecords,
+  moveAuditDirectory,
+  saveAuditConfig,
+  saveAuditRecord,
+} from './server/audit.ts';
 
 const AVAILABLE_PORTS = [3000, 5000, 8000, 8080, 8888];
 
@@ -127,9 +138,19 @@ function broadcastSync(domain: string, action: string, entityId?: string | numbe
   }
 }
 
-wss.on('connection', (socket) => {
+function authorizeSyncSocket(socket: WebSocket, request: http.IncomingMessage) {
+  const token = new URL(request.url || '/', 'http://localhost').searchParams.get('token') || '';
+  const row = getDb().prepare(`
+    SELECT u.role, u.is_active, s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?
+  `).get(token) as { role: UserRole; is_active: number; expires_at: string } | undefined;
+  if (!row || !row.is_active || new Date(row.expires_at).getTime() < Date.now() || !mayJoinSync(row.role)) {
+    socket.close(1008, 'Acesso WebSocket não autorizado.');
+    return;
+  }
   socket.send(JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() }));
-});
+}
+
+wss.on('connection', authorizeSyncSocket);
 
 wss.on('error', (err) => {
   console.error('[TEC] Erro no WebSocketServer:', err.message);
@@ -192,6 +213,72 @@ function authenticateMiddleware(req: AuthenticatedRequest, res: express.Response
 
   next();
 }
+
+app.use('/api', (req, res, next) => {
+  const apiPath = req.originalUrl.split('?')[0].replace(/^\/api/, '');
+  if (apiPath === '/auth/login' || apiPath === '/settings/bootstrap') return next();
+  const token = extractTokenFromRequest(req);
+  if (!token) return next();
+  const row = getDb().prepare(`SELECT u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?`).get(token) as
+    | { role: UserRole } | undefined;
+  if (row?.role === 'AUDITOR' && !auditorMayAccessPath(apiPath)) {
+    res.status(403).json({ error: 'O perfil Auditor possui acesso exclusivo ao módulo Auditoria Campo.' });
+    return;
+  }
+  next();
+});
+
+function requireAuditAccess(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) {
+  if (!req.user || !['ADMINISTRADOR', 'SUPERVISOR', 'AUDITOR'].includes(req.user.role)) {
+    res.status(403).json({ error: 'Acesso restrito ao Auditor, Supervisor ou Administrador.' });
+    return;
+  }
+  next();
+}
+
+app.get('/api/audit/config', authenticateMiddleware, requireAuditAccess, (_req, res) => {
+  res.json(getAuditConfig());
+});
+app.put('/api/audit/config', authenticateMiddleware, requireAuditAccess, (req: AuthenticatedRequest, res) => {
+  if (!['ADMINISTRADOR', 'SUPERVISOR'].includes(req.user!.role)) {
+    res.status(403).json({ error: 'Somente Administrador ou Supervisor pode configurar a auditoria.' });
+    return;
+  }
+  saveAuditConfig(req.body);
+  res.json({ ok: true });
+});
+app.put('/api/audit/directory', authenticateMiddleware, requireAuditAccess, (req: AuthenticatedRequest, res) => {
+  if (!['ADMINISTRADOR', 'SUPERVISOR'].includes(req.user!.role)) {
+    res.status(403).json({ error: 'Somente Administrador ou Supervisor pode alterar a pasta da auditoria.' });
+    return;
+  }
+  try { res.json({ directory: moveAuditDirectory(String(req.body.directory || '')) }); }
+  catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : 'Falha ao mover auditoria.' }); }
+});
+app.get('/api/audit/records', authenticateMiddleware, requireAuditAccess, (req, res) => {
+  res.json({ records: listAuditRecords({ from: String(req.query.from || ''), to: String(req.query.to || ''), pdv: String(req.query.pdv || '') }) });
+});
+app.post('/api/audit/backup', authenticateMiddleware, requireAuditAccess, (req: AuthenticatedRequest, res) => {
+  if (!['ADMINISTRADOR', 'SUPERVISOR'].includes(req.user!.role)) {
+    res.status(403).json({ error: 'Somente Administrador ou Supervisor pode criar backups.' });
+    return;
+  }
+  try { res.status(201).json(createAuditBackup()); }
+  catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : 'Falha no backup.' }); }
+});
+app.post('/api/audit/records', authenticateMiddleware, requireAuditAccess, (req: AuthenticatedRequest, res) => {
+  try {
+    const id = saveAuditRecord(req.body, req.user!.full_name);
+    res.status(201).json({ id });
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Falha ao salvar auditoria.' });
+  }
+});
+app.get('/api/audit/attachments/:id', authenticateMiddleware, requireAuditAccess, (req, res) => {
+  const attachment = getAuditAttachment(Number(req.params.id));
+  if (!attachment || !fs.existsSync(attachment.path)) { res.status(404).json({ error: 'Foto não encontrada.' }); return; }
+  res.type(attachment.mime_type).sendFile(path.resolve(attachment.path));
+});
 
 // Public bootstrap (theme + company name/logo for login screen)
 app.get('/api/settings/bootstrap', (_req, res) => {
@@ -4380,9 +4467,7 @@ async function bootstrapServer() {
           wssHttps.on('error', (err) => {
             writeSystemLog('WARN', 'Erro no WebSocket HTTPS local', { error: err.message });
           });
-          wssHttps.on('connection', (socket) => {
-            socket.send(JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() }));
-          });
+          wssHttps.on('connection', authorizeSyncSocket);
           writeSystemLog('INFO', `Servidor HTTPS LAN ativo na porta ${httpsCfg.port}`);
           console.log(`[TEC] HTTPS local disponível em https://localhost:${httpsCfg.port}`);
         });

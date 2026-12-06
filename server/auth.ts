@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 
-export type UserRole = 'ADMINISTRADOR' | 'SUPERVISOR' | 'OPERADOR' | 'TECNICO' | 'CONSULTA';
+export type UserRole = 'ADMINISTRADOR' | 'SUPERVISOR' | 'OPERADOR' | 'TECNICO' | 'CONSULTA' | 'AUDITOR';
 
 export type PermissionKey =
   | 'view_stock'
@@ -111,6 +111,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     'manage_attachments',
   ],
   CONSULTA: ['view_stock', 'export_reports', 'print_reports', 'view_oficina'],
+  AUDITOR: [],
 };
 
 export interface AuthUser {
@@ -120,6 +121,14 @@ export interface AuthUser {
   role: UserRole;
   permissions: PermissionKey[];
   is_active: boolean;
+}
+
+export function auditorMayAccessPath(pathname: string): boolean {
+  return pathname === '/auth/me' || pathname === '/auth/logout' || pathname.startsWith('/audit/');
+}
+
+export function mayJoinSync(role: UserRole): boolean {
+  return role !== 'AUDITOR';
 }
 
 export interface AuthenticatedRequest extends Request {

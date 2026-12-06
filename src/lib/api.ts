@@ -99,7 +99,8 @@ export function useLiveSync(enabled: boolean, onSync: (msg: SyncMessage) => void
     const connect = () => {
       if (disposed) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      const token = getAuthToken();
+      ws = new WebSocket(`${proto}//${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`);
 
       ws.onopen = () => {
         setConnected(true);

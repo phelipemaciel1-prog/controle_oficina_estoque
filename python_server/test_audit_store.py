@@ -1,0 +1,67 @@
+import base64
+import os
+import shutil
+import unittest
+from pathlib import Path
+
+from audit_store import create_backup, get_config, list_records, move_directory, save_record
+from auth import ROLE_DEFAULT_PERMISSIONS, auditor_may_access_path, may_join_sync
+
+
+ROOT = Path(__file__).resolve().parent.parent / ".test-python-audit-data"
+
+
+class AuditStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.previous_root = os.environ.get("TEC_DATA_DIR")
+        os.environ["TEC_DATA_DIR"] = str(ROOT)
+        shutil.rmtree(ROOT, ignore_errors=True)
+
+    def tearDown(self):
+        shutil.rmtree(ROOT, ignore_errors=True)
+        if self.previous_root is None:
+            os.environ.pop("TEC_DATA_DIR", None)
+        else:
+            os.environ["TEC_DATA_DIR"] = self.previous_root
+
+    def test_records_filters_and_photo_storage_are_independent(self):
+        self.assertEqual(get_config()["companyName"], "Auditoria Campo Refrimaxx")
+        record_id = save_record({
+            "visitDate": "2026-12-01",
+            "pdvName": "PDV Central",
+            "answers": {"customerSatisfied": True},
+            "attachments": [{
+                "name": "facade:loja.jpg", "type": "image/jpeg",
+                "data": base64.b64encode(b"photo").decode("ascii"),
+            }],
+        }, "Auditor")
+        rows = list_records({"from": "2026-12-01", "to": "", "pdv": "Central"})
+        self.assertEqual(rows[0]["id"], record_id)
+        self.assertTrue(rows[0]["answers"]["customerSatisfied"])
+        self.assertEqual(rows[0]["attachments"][0]["filename"], "facade:loja.jpg")
+        self.assertEqual(list_records({"from": "", "to": "", "pdv": "missing"}), [])
+        self.assertFalse((ROOT / "banco_de_dados" / "tec_estoque.db").exists())
+        backup = ROOT / "auditoria_campo_refrimaxx" / "backups" / create_backup()
+        self.assertTrue(backup.is_file())
+
+    def test_directory_change_copies_data_without_removing_origin(self):
+        record_id = save_record({"visitDate": "2026-12-02", "pdvName": "PDV Norte"}, "Auditor")
+        target = ROOT / "outside-audit"
+        move_directory(str(target))
+        self.assertTrue((ROOT / "auditoria_campo_refrimaxx" / "audit.db").exists())
+        self.assertEqual(list_records({"from": "", "to": "", "pdv": "Norte"})[0]["id"], record_id)
+
+
+class AuditAuthorizationTests(unittest.TestCase):
+    def test_auditor_role_has_no_legacy_permissions_or_non_audit_routes(self):
+        self.assertEqual(ROLE_DEFAULT_PERMISSIONS["AUDITOR"], [])
+        self.assertTrue(auditor_may_access_path("/api/audit/records"))
+        self.assertTrue(auditor_may_access_path("/api/auth/me"))
+        self.assertFalse(auditor_may_access_path("/api/equipments"))
+        self.assertFalse(auditor_may_access_path("/api/audit-logs"))
+        self.assertFalse(may_join_sync("AUDITOR"))
+        self.assertTrue(may_join_sync("SUPERVISOR"))
+
+
+if __name__ == "__main__":
+    unittest.main()

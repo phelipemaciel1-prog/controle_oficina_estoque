@@ -40,8 +40,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r python_server/requirements.txt
 
-      - name: Testar backup e restauração de Estoque + Oficina
+      - name: Testar backups e armazenamento da Auditoria de Campo
         run: python -m unittest test_backup_paths
+        working-directory: python_server
+      - name: Testar modelo e autorização da Auditoria de Campo
+        run: python -m unittest test_audit_store
         working-directory: python_server
 
       - name: Gerar ControleEstoqueTEC.exe com PyInstaller
@@ -56,7 +59,7 @@ jobs:
           Copy-Item windows_scripts/*.bat release_bundle/
           Copy-Item windows_scripts/*.vbs release_bundle/
           Copy-Item -Recurse docs release_bundle/docs
-          @{ version = "2.7.4"; builtAt = (Get-Date).ToString("o") } | ConvertTo-Json | Set-Content release_bundle/manifest.json -Encoding UTF8
+          @{ version = "2.8.0"; builtAt = (Get-Date).ToString("o") } | ConvertTo-Json | Set-Content release_bundle/manifest.json -Encoding UTF8
           Compress-Archive -Path release_bundle/* -DestinationPath ControleEstoqueTEC-Windows-x64.zip -Force
 
       - name: Compilar Instalador de Um Clique (Setup.exe via Inno Setup)
