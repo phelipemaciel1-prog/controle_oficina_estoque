@@ -3,11 +3,7 @@ import unicodedata
 from typing import Any, Dict, Iterable, Set
 
 
-_IN_PROGRESS = re.compile(
-    r"\b(EXECUCAO|ANDAMENTO|REPARO|MANUTENCAO|TESTE|HIGIENIZACAO|PINTURA|"
-    r"AGUARDANDO|ABERTO|ANALISE|REPROCESSO|ORCAMENTO|CHECKLIST|RETORNO|PECAS)\b"
-)
-_COMPLETED = re.compile(r"\bCONCLUID[OA]\b")
+_COMPLETED = re.compile(r"\bCONCLUID[OA]S?\b")
 
 
 def _normalize_text(value: Any) -> str:
@@ -34,7 +30,7 @@ def workshop_order_is_open(order: Dict[str, Any]) -> bool:
         for key in ("situacaoatual", "statusos")
     )
     normalized_lifecycle = _normalize_text(lifecycle)
-    return bool(_IN_PROGRESS.search(normalized_lifecycle) or not _COMPLETED.search(normalized_lifecycle))
+    return not _COMPLETED.search(normalized_lifecycle)
 
 
 def get_active_workshop_rg_set(orders: Iterable[Any]) -> Set[str]:

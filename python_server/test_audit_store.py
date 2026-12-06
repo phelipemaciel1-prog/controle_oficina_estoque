@@ -29,15 +29,23 @@ class AuditStorageTests(unittest.TestCase):
         record_id = save_record({
             "visitDate": "2026-12-01",
             "pdvName": "PDV Central",
-            "answers": {"customerSatisfied": True},
-            "attachments": [{
-                "name": "facade:loja.jpg", "type": "image/jpeg",
-                "data": base64.b64encode(b"photo").decode("ascii"),
-            }],
+            "answers": {"customerSatisfied": True, "auditorReport": "Equipamento em boas condições."},
+            "attachments": [
+                {
+                    "name": "facade:loja.jpg", "type": "image/jpeg",
+                    "data": base64.b64encode(b"photo").decode("ascii"),
+                },
+                {
+                    "name": "laudo-auditoria-2026-12-01.pdf", "type": "application/pdf",
+                    "data": base64.b64encode(b"%PDF-test").decode("ascii"),
+                },
+            ],
         }, "Auditor")
         rows = list_records({"from": "2026-12-01", "to": "", "pdv": "Central"})
         self.assertEqual(rows[0]["id"], record_id)
         self.assertTrue(rows[0]["answers"]["customerSatisfied"])
+        self.assertEqual(rows[0]["answers"]["auditorReport"], "Equipamento em boas condições.")
+        self.assertEqual(rows[0]["attachments"][1]["mime_type"], "application/pdf")
         self.assertEqual(rows[0]["attachments"][0]["filename"], "facade:loja.jpg")
         self.assertEqual(list_records({"from": "", "to": "", "pdv": "missing"}), [])
         self.assertFalse((ROOT / "banco_de_dados" / "tec_estoque.db").exists())

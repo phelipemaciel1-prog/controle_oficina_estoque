@@ -1,6 +1,6 @@
 # ESTOQUE TEC. MOVIMENTAÇÃO
 
-Sistema completo de controle de estoque, inventário em rede Wi-Fi local, conferência de planilhas Log Smart, controle fiscal e geração de executável Windows 10/11 (64-bit). A versão 2.8.5 inclui o módulo **Auditoria Campo Refrimaxx** com acesso por permissões, sincroniza automaticamente os RGs com OS ativas da Oficina no painel de Estoque e corrige a inicialização do servidor Windows empacotado.
+Sistema completo de controle de estoque, inventário em rede Wi-Fi local, conferência de planilhas Log Smart, controle fiscal e geração de executável Windows 10/11 (64-bit). A versão 2.8.6 inclui relatórios PDF da Auditoria Campo com fotos e laudo, e remove do Estoque a marcação de OS com status concluído.
 
 Consulte [o manual da Auditoria Campo](docs/MANUAL_AUDITORIA_CAMPO.md) para configurar o perfil Auditor, o checklist e a pasta independente de dados.
 

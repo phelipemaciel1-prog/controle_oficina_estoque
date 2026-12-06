@@ -37,10 +37,16 @@ class WorkshopMarkerTests(unittest.TestCase):
                 "situacaoAtual": "CONCLUIDO",
                 "statusOS": "EM REPARO",
             },
+            {
+                "id": "completed-plural",
+                "rg": "RG-450",
+                "osOrcamento": "ORC-450",
+                "statusOS": "CONCLUÍDOS NA OFICINA",
+            },
             {"id": "missing-os", "rg": "RG-500", "situacaoAtual": "EM ABERTO"},
         ]
 
-        self.assertEqual(get_active_workshop_rg_set(orders), {"RG100", "RG200", "RG250", "RG400"})
+        self.assertEqual(get_active_workshop_rg_set(orders), {"RG100", "RG200", "RG250"})
         self.assertEqual(normalize_rg_for_lookup(" rg.100 "), "RG100")
         self.assertEqual(normalize_rg_for_lookup("RG-Á100"), "RG100")
 

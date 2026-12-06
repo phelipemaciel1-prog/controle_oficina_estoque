@@ -57,11 +57,7 @@ export function isWorkshopOrderOpen(order: ServiceOrder): boolean {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase();
-  const explicitlyInProgress =
-    /\b(EXECUCAO|ANDAMENTO|REPARO|MANUTENCAO|TESTE|HIGIENIZACAO|PINTURA|AGUARDANDO|ABERTO|ANALISE|REPROCESSO|ORCAMENTO|CHECKLIST|RETORNO|PECAS)\b/.test(
-      lifecycle
-    );
-  return explicitlyInProgress || !/\bCONCLUID[OA]\b/.test(lifecycle);
+  return !/\bCONCLUID[OA]S?\b/.test(lifecycle);
 }
 
 export function getWorkshopOrderRgs(orders: ServiceOrder[]): Set<string> {

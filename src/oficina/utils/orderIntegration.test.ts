@@ -62,9 +62,10 @@ test('matches stock and workshop RGs when formatting separators differ', () => {
   assert.equal(normalizeOrderRgForLookup(''), '');
 });
 
-test('keeps an explicit in-progress workshop status visible despite a stale completed field', () => {
-  assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUIDO', statusOS: 'EM EXECUÇÃO / REPARO' })), true);
+test('completed workshop status always removes the stock marker, including plural labels', () => {
+  assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUIDO', statusOS: 'EM EXECUÇÃO / REPARO' })), false);
   assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUIDO', statusOS: 'ENCERRADA' })), false);
+  assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'EM REPARO', statusOS: 'CONCLUÍDOS NA OFICINA' })), false);
   assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'OK', statusOS: 'AGUARDANDO PEÇAS' })), true);
   assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'PRONTO PARA RETIRADA', statusOS: 'OK' })), true);
   assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUÍDA' })), false);
@@ -76,10 +77,11 @@ test('marks RGs for active workshop orders with a budget or reprocess number', (
     order({ id: 'reprocess', rg: 'RG.200', osOrcamento: '', osReprocesso: 'REP-2' }),
     order({ id: 'no-number', rg: 'RG-300', osOrcamento: '', osReprocesso: '' }),
     order({ id: 'completed', rg: 'RG-400', osOrcamento: 'ORC-4', situacaoAtual: 'CONCLUÍDO', statusOS: '' }),
-    order({ id: 'reopened', rg: 'RG-500', osOrcamento: 'ORC-5', situacaoAtual: 'CONCLUÍDO', statusOS: 'EM EXECUÇÃO' }),
+    order({ id: 'stale-progress', rg: 'RG-500', osOrcamento: 'ORC-5', situacaoAtual: 'CONCLUÍDO', statusOS: 'EM EXECUÇÃO' }),
+    order({ id: 'completed-plural', rg: 'RG-600', osOrcamento: 'ORC-6', statusOS: 'CONCLUÍDOS' }),
   ]);
 
-  assert.deepEqual([...marked], ['RG100', 'RG200', 'RG500']);
+  assert.deepEqual([...marked], ['RG100', 'RG200']);
 });
 
 test('recognizes imported accented OS headings when scanning existing workshop orders', () => {

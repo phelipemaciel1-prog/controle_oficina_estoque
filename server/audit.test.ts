@@ -14,14 +14,20 @@ test('audit records remain in a separate store and support filters and attachmen
     const config = getAuditConfig().config;
     assert.equal(config.companyName, 'Auditoria Campo Refrimaxx');
     const id = saveAuditRecord({
-      visitDate: '2026-12-01', pdvName: 'PDV Centro', answers: { customerSatisfied: true },
-      attachments: [{ name: 'facade:loja.jpg', type: 'image/jpeg', data: Buffer.from('photo').toString('base64') }],
+      visitDate: '2026-12-01', pdvName: 'PDV Centro',
+      answers: { customerSatisfied: true, auditorReport: 'Equipamento em boas condições.' },
+      attachments: [
+        { name: 'facade:loja.jpg', type: 'image/jpeg', data: Buffer.from('photo').toString('base64') },
+        { name: 'laudo-auditoria-2026-12-01.pdf', type: 'application/pdf', data: Buffer.from('%PDF-test').toString('base64') },
+      ],
     }, 'Auditor');
     const result = listAuditRecords({ from: '2026-12-01', to: '', pdv: 'Centro' });
     assert.equal(result.length, 1);
     assert.equal(result[0].id, id);
     assert.equal(result[0].answers.customerSatisfied, true);
+    assert.equal(result[0].answers.auditorReport, 'Equipamento em boas condições.');
     assert.equal(result[0].attachments[0].filename, 'facade:loja.jpg');
+    assert.equal(result[0].attachments[1].mime_type, 'application/pdf');
     const backup = createAuditBackup();
     assert.equal(fs.existsSync(path.join(backup.path, backup.filename)), true);
     assert.equal(listAuditRecords({ from: '', to: '', pdv: 'ausente' }).length, 0);
