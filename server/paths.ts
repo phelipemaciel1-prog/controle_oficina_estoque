@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { TextDecoder } from 'node:util';
 
 export interface TecPaths {
   root: string;
@@ -120,7 +121,13 @@ export function getBackupDirectory(): string {
   const paths = ensureTecDirectories();
   const locationFile = path.join(paths.root, 'backup_location.txt');
   if (!fs.existsSync(locationFile)) return paths.backups;
-  const configured = fs.readFileSync(locationFile, 'utf8').trim();
+  const contents = fs.readFileSync(locationFile);
+  let configured: string;
+  try {
+    configured = new TextDecoder('utf-8', { fatal: true }).decode(contents).trim();
+  } catch {
+    configured = new TextDecoder('windows-1252').decode(contents).trim();
+  }
   if (!configured) throw new Error('O caminho configurado para backups está vazio.');
   return validateBackupDirectory(configured, paths);
 }

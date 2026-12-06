@@ -70,7 +70,7 @@ var
 
 procedure InitializeWizard;
 var
-  ExistingBackupLines: TArrayOfString;
+  ExistingBackupDir: AnsiString;
 begin
   BackupDirPage := CreateInputDirPage(
     wpSelectDir,
@@ -82,9 +82,11 @@ begin
   );
   BackupDirPage.Add('Pasta dos backups:');
   BackupDirPage.Values[0] := 'C:\TEC_Dados\backups';
-  if LoadStringsFromUTF8File('C:\TEC_Dados\backup_location.txt', ExistingBackupLines) and
-     (GetArrayLength(ExistingBackupLines) > 0) then
-    BackupDirPage.Values[0] := Trim(ExistingBackupLines[0]);
+  if LoadStringFromFile('C:\TEC_Dados\backup_location.txt', ExistingBackupDir) then
+  begin
+    BackupDirPage.Values[0] := ExistingBackupDir;
+    BackupDirPage.Values[0] := Trim(BackupDirPage.Values[0]);
+  end;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -138,14 +140,13 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   BackupDir: String;
-  BackupLocationLines: TArrayOfString;
+  BackupDirAnsi: AnsiString;
 begin
   if CurStep = ssPostInstall then
   begin
     BackupDir := RemoveBackslashUnlessRoot(Trim(BackupDirPage.Values[0]));
     ForceDirectories('C:\TEC_Dados');
-    SetArrayLength(BackupLocationLines, 1);
-    BackupLocationLines[0] := BackupDir;
-    SaveStringsToUTF8File('C:\TEC_Dados\backup_location.txt', BackupLocationLines, False);
+    BackupDirAnsi := BackupDir;
+    SaveStringToFile('C:\TEC_Dados\backup_location.txt', BackupDirAnsi, False);
   end;
 end;

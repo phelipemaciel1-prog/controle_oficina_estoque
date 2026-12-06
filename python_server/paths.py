@@ -110,7 +110,11 @@ def get_backup_directory() -> str:
     location_file = Path(paths["root"]) / "backup_location.txt"
     if not location_file.exists():
         return paths["backups"]
-    configured = location_file.read_text(encoding="utf-8").strip()
+    contents = location_file.read_bytes()
+    try:
+        configured = contents.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        configured = contents.decode("mbcs" if os.name == "nt" else "cp1252").strip()
     if not configured:
         raise ValueError("O caminho configurado para backups está vazio.")
     return _validate_backup_directory(configured, paths)
