@@ -247,8 +247,8 @@ app.get('/api/audit/config', authenticateMiddleware, requireAuditAccess, (_req, 
   res.json(getAuditConfig());
 });
 app.put('/api/audit/config', authenticateMiddleware, requireAuditAccess, (req: AuthenticatedRequest, res) => {
-  if (!['ADMINISTRADOR', 'SUPERVISOR'].includes(req.user!.role)) {
-    res.status(403).json({ error: 'Somente Administrador ou Supervisor pode configurar a auditoria.' });
+  if (req.user!.role !== 'ADMINISTRADOR') {
+    res.status(403).json({ error: 'Somente Administrador pode configurar a auditoria.' });
     return;
   }
   saveAuditConfig(req.body);

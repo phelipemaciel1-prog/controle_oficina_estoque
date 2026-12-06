@@ -1,6 +1,6 @@
 {
   "name": "Controle de Estoque TEC",
-  "description": "Controle de estoque, oficina e módulo isolado de Auditoria Campo Refrimaxx.",
+  "description": "Controle de estoque, oficina e módulo isolado de Auditoria Refrimaxx (Campo).",
   "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

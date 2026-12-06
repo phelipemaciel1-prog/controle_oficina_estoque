@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { ALL_PERMISSIONS, auditorMayAccessPath, mayJoinSync, resolveEffectivePermissions, ROLE_DEFAULT_PERMISSIONS } from './auth.ts';
-import { createAuditBackup, getAuditConfig, listAuditRecords, moveAuditDirectory, saveAuditRecord } from './audit.ts';
+import { createAuditBackup, getAuditConfig, listAuditRecords, moveAuditDirectory, saveAuditConfig, saveAuditRecord } from './audit.ts';
 
 const root = path.resolve('.test-audit-data');
 
@@ -12,7 +12,16 @@ test('audit records remain in a separate store and support filters and attachmen
   process.env.TEC_DATA_DIR = root;
   try {
     const config = getAuditConfig().config;
-    assert.equal(config.companyName, 'Auditoria Campo Refrimaxx');
+    assert.equal(config.companyName, 'AUDITORIA REFRIMAXX (CAMPO)');
+    assert.equal(config.labels.dataSection, 'DADOS');
+    assert.equal(config.labels.ticketNumber, 'Chamado');
+    assert.equal(config.labels.observations, 'Observações');
+    saveAuditConfig({ labels: { dataSection: 'INFORMAÇÕES' } });
+    saveAuditConfig({ companyName: 'AUDITORIA PERSONALIZADA' });
+    const updatedConfig = getAuditConfig().config;
+    assert.equal(updatedConfig.companyName, 'AUDITORIA PERSONALIZADA');
+    assert.equal(updatedConfig.labels.dataSection, 'INFORMAÇÕES');
+    assert.equal(updatedConfig.labels.checklistNameColumn, 'VERIFICAÇÃO');
     const id = saveAuditRecord({
       visitDate: '2026-12-01', pdvName: 'PDV Centro',
       answers: { customerSatisfied: true, auditorReport: 'Equipamento em boas condições.' },

@@ -4,7 +4,7 @@ import shutil
 import unittest
 from pathlib import Path
 
-from audit_store import create_backup, get_config, list_records, move_directory, save_record
+from audit_store import create_backup, get_config, list_records, move_directory, save_config, save_record
 from auth import ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS, auditor_may_access_path, may_join_sync, resolve_permissions
 
 
@@ -25,7 +25,16 @@ class AuditStorageTests(unittest.TestCase):
             os.environ["TEC_DATA_DIR"] = self.previous_root
 
     def test_records_filters_and_photo_storage_are_independent(self):
-        self.assertEqual(get_config()["companyName"], "Auditoria Campo Refrimaxx")
+        self.assertEqual(get_config()["companyName"], "AUDITORIA REFRIMAXX (CAMPO)")
+        self.assertEqual(get_config()["labels"]["dataSection"], "DADOS")
+        self.assertEqual(get_config()["labels"]["ticketNumber"], "Chamado")
+        self.assertEqual(get_config()["labels"]["observations"], "Observações")
+        save_config({"labels": {"dataSection": "INFORMAÇÕES"}})
+        save_config({"companyName": "AUDITORIA PERSONALIZADA"})
+        updated_config = get_config()
+        self.assertEqual(updated_config["companyName"], "AUDITORIA PERSONALIZADA")
+        self.assertEqual(updated_config["labels"]["dataSection"], "INFORMAÇÕES")
+        self.assertEqual(updated_config["labels"]["checklistNameColumn"], "VERIFICAÇÃO")
         record_id = save_record({
             "visitDate": "2026-12-01",
             "pdvName": "PDV Central",

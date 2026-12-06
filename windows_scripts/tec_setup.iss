@@ -5,7 +5,7 @@
 ; ============================================================
 
 #define MyAppName "ESTOQUE TEC. MOVIMENTACAO"
-#define MyAppVersion "2.8.6"
+#define MyAppVersion "2.8.7"
 #define MyAppPublisher "ESTOQUE TEC. MOVIMENTACAO"
 #define MyAppURL "https://github.com/phelipemaciel1-prog/controle_oficina_estoque"
 #define MyAppExeName "ControleEstoqueTEC.exe"
@@ -26,7 +26,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=force
 RestartApplications=no
 OutputDir=..\dist_installer
-OutputBaseFilename=EstoqueTec_Setup_v2.8.6
+OutputBaseFilename=EstoqueTec_Setup_v2.8.7
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

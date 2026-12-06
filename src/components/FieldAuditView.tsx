@@ -4,12 +4,24 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { apiFetch, buildAuthenticatedFileUrl } from '../lib/api';
-import { createAuditPdf, type AuditPdfPhoto } from '../lib/auditPdf';
+import {
+  createAuditPdf,
+  DEFAULT_AUDIT_LABELS,
+  formatAuditPdfFieldLabel,
+  type AuditLabels,
+  type AuditPdfPhoto,
+} from '../lib/auditPdf';
 import type { AuthUser } from '../types';
 
 type QuestionKey = 'facade' | 'product' | 'connections' | 'connectionsClean' | 'labels' |
-  'labelsCorrect' | 'customerSatisfied' | 'customerContact' | 'lastAsepsisDate' | 'ticketNumber';
-type AuditConfig = { companyName: string; questions: Record<QuestionKey, boolean> };
+  'labelsCorrect' | 'customerSatisfied' | 'customerContact' | 'lastAsepsisDate' | 'ticketNumber' | 'observations';
+type AuditConfig = {
+  companyName: string;
+  questions: Record<QuestionKey, boolean>;
+  labels: AuditLabels;
+  pdfAccentColor: string;
+  pdfLogoDataUrl: string;
+};
 type Attachment = { id: number; filename: string; mime_type: string };
 type AuditRecord = {
   id: number; visitDate: string; pdvName: string; address: string; cnpj: string; responsible: string;
@@ -18,25 +30,31 @@ type AuditRecord = {
 type PhotoUpload = { name: string; type: string; data: string };
 type FormData = Omit<AuditRecord, 'id' | 'createdBy' | 'attachments'> & { id?: number };
 
-const QUESTION_LABELS: Record<QuestionKey, string> = {
-  facade: 'Foto da fachada', product: 'Foto do produto', connections: 'Foto das conexões / mangueiras',
-  connectionsClean: 'Conexões / mangueiras estão limpas?', labels: 'Foto das etiquetas',
-  labelsCorrect: 'Etiquetas estão no local correto?', customerSatisfied: 'Cliente satisfeito?',
-  customerContact: 'Contato do cliente', lastAsepsisDate: 'Data da última assepsia',
-  ticketNumber: 'Número da ligação / chamado',
-};
 const DEFAULT_CONFIG: AuditConfig = {
-  companyName: 'Auditoria Campo Refrimaxx',
-  questions: { facade: true, product: true, connections: true, connectionsClean: true, labels: true,
-    labelsCorrect: true, customerSatisfied: true, customerContact: true, lastAsepsisDate: true, ticketNumber: true },
+  companyName: 'AUDITORIA REFRIMAXX (CAMPO)',
+  questions: {
+    facade: true, product: true, connections: true, connectionsClean: true, labels: true,
+    labelsCorrect: true, customerSatisfied: true, customerContact: true, lastAsepsisDate: true,
+    ticketNumber: true, observations: true,
+  },
+  labels: { ...DEFAULT_AUDIT_LABELS },
+  pdfAccentColor: '#1e4073',
+  pdfLogoDataUrl: '',
 };
+const QUESTION_KEYS: QuestionKey[] = [
+  'facade', 'product', 'connections', 'connectionsClean', 'labels', 'labelsCorrect',
+  'customerSatisfied', 'customerContact', 'lastAsepsisDate', 'ticketNumber', 'observations',
+];
 const localDate = () => {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
 const blankForm = (): FormData => ({
   visitDate: localDate(), pdvName: '', address: '', cnpj: '', responsible: '', phone: '',
-  answers: { connectionsClean: '', labelsCorrect: '', customerSatisfied: '', customerContact: '', lastAsepsisDate: '', ticketNumber: '', auditorReport: '' },
+  answers: {
+    connectionsClean: '', labelsCorrect: '', customerSatisfied: '', customerContact: '',
+    lastAsepsisDate: '', ticketNumber: '', observations: '', auditorReport: '',
+  },
 });
 const yesNo = (value: string | boolean | undefined) => value === true || value === 'true' ? 'Sim' : value === false || value === 'false' ? 'Não' : '—';
 
@@ -67,13 +85,48 @@ async function prepareAuditPhoto(source: string | Blob, caption: string): Promis
   }
 }
 
-function photoCaption(filename: string): string {
+function photoCaption(filename: string, labels: AuditLabels): string {
   const separator = filename.indexOf(':');
   if (separator < 0) return filename;
   const category = filename.slice(0, separator) as QuestionKey;
   const name = filename.slice(separator + 1);
-  return `${QUESTION_LABELS[category] || 'Foto anexada'} - ${name}`;
+  return `${labels[category] || 'Foto anexada'} - ${name}`;
 }
+
+const LABEL_SETTING_TITLES: Record<keyof AuditLabels, string> = {
+  visitDate: 'Campo: data da visita',
+  pdvName: 'Campo: nome do PDV',
+  address: 'Campo: endereço',
+  cnpj: 'Campo: CNPJ',
+  responsible: 'Campo: responsável',
+  phone: 'Campo: telefone',
+  facade: 'Pergunta: foto da fachada',
+  product: 'Pergunta: foto do produto',
+  connections: 'Pergunta: foto das conexões',
+  connectionsClean: 'Pergunta: limpeza das conexões',
+  labels: 'Pergunta: foto das etiquetas',
+  labelsCorrect: 'Pergunta: posição das etiquetas',
+  customerSatisfied: 'Pergunta: satisfação do cliente',
+  customerContact: 'Campo: contato do cliente',
+  lastAsepsisDate: 'Campo: última assepsia',
+  ticketNumber: 'Campo: chamado',
+  observations: 'Campo: observações',
+  auditorReport: 'Campo: laudo do auditor',
+  complementaryFiles: 'Campo: arquivos complementares',
+  identitySection: 'Título da seção: identificação',
+  checklistSection: 'Título da seção: checklist',
+  reportSection: 'Título da seção: laudo',
+  complementaryFilesSection: 'Título da seção: arquivos complementares',
+  photosSection: 'Título da seção: fotos',
+  photosContinuation: 'Título da seção: continuação das fotos',
+  reportSubtitle: 'Subtítulo do PDF',
+  dataSection: 'Cabeçalho dos dados do PDV',
+  checklistNameColumn: 'Cabeçalho: nome da verificação',
+  checklistValueColumn: 'Cabeçalho: resultado',
+  auditor: 'Rótulo do auditor',
+  generatedAt: 'Rótulo de data de geração',
+  page: 'Rótulo de página',
+};
 
 function safeFilename(value: string): string {
   return value
@@ -86,7 +139,8 @@ function safeFilename(value: string): string {
 }
 
 export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
-  const manager = user.role === 'ADMINISTRADOR' || user.role === 'SUPERVISOR';
+  const canConfigure = user.role === 'ADMINISTRADOR';
+  const manager = canConfigure || user.role === 'SUPERVISOR';
   const [config, setConfig] = useState<AuditConfig>(DEFAULT_CONFIG);
   const [directoryDraft, setDirectoryDraft] = useState('');
   const [records, setRecords] = useState<AuditRecord[]>([]);
@@ -101,10 +155,26 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
   const load = async () => {
     try {
       const [settings, result] = await Promise.all([
-        apiFetch<{ config: AuditConfig; directory: string }>('/api/audit/config'),
+        apiFetch<{
+          config: Partial<AuditConfig> & {
+            questions?: Partial<Record<QuestionKey, boolean>>;
+            labels?: Partial<AuditLabels>;
+          };
+          directory: string;
+        }>('/api/audit/config'),
         apiFetch<{ records: AuditRecord[] }>(`/api/audit/records?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&pdv=${encodeURIComponent(pdvFilter)}`),
       ]);
-      setConfig({ ...DEFAULT_CONFIG, ...settings.config, questions: { ...DEFAULT_CONFIG.questions, ...settings.config.questions } });
+      const savedTitle = settings.config.companyName?.trim();
+      const isPreviousDefault = !savedTitle || savedTitle.toLocaleUpperCase('pt-BR') === 'AUDITORIA CAMPO REFRIMAXX';
+      setConfig({
+        ...DEFAULT_CONFIG,
+        ...settings.config,
+        companyName: (isPreviousDefault ? DEFAULT_CONFIG.companyName : savedTitle).toLocaleUpperCase('pt-BR'),
+        questions: { ...DEFAULT_CONFIG.questions, ...settings.config.questions },
+        labels: { ...DEFAULT_AUDIT_LABELS, ...settings.config.labels },
+        pdfAccentColor: settings.config.pdfAccentColor || DEFAULT_CONFIG.pdfAccentColor,
+        pdfLogoDataUrl: settings.config.pdfLogoDataUrl || '',
+      });
       setDirectoryDraft(settings.directory);
       setRecords(result.records);
     } catch (error) {
@@ -143,18 +213,18 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
           .map(async (attachment) => {
             const response = await fetch(buildAuthenticatedFileUrl(`/api/audit/attachments/${attachment.id}`));
             if (!response.ok) throw new Error(`Não foi possível carregar a foto "${attachment.filename}" para o PDF.`);
-            return prepareAuditPhoto(await response.blob(), photoCaption(attachment.filename));
+            return prepareAuditPhoto(await response.blob(), photoCaption(attachment.filename, config.labels));
           })
       );
       const newPhotos = await Promise.all(
         photos
           .filter((photo) => photo.type.startsWith('image/'))
-          .map((photo) => prepareAuditPhoto(photo.data, photoCaption(photo.name)))
+          .map((photo) => prepareAuditPhoto(photo.data, photoCaption(photo.name, config.labels)))
       );
-      const checklist = (Object.keys(QUESTION_LABELS) as QuestionKey[])
+      const checklist = QUESTION_KEYS
         .filter((key) => config.questions[key])
         .map((key) => ({
-          label: QUESTION_LABELS[key],
+          label: config.labels[key],
           value: ['facade', 'product', 'connections', 'labels', 'connectionsClean', 'labelsCorrect', 'customerSatisfied'].includes(key)
             ? yesNo(form.answers[key])
             : String(form.answers[key] ?? '').trim() || '—',
@@ -169,6 +239,8 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
       ];
       const pdf = createAuditPdf({
         companyName: config.companyName,
+        pdfLogoDataUrl: config.pdfLogoDataUrl,
+        pdfAccentColor: config.pdfAccentColor,
         visitDate: form.visitDate,
         pdvName: form.pdvName,
         address: form.address,
@@ -176,6 +248,7 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
         responsible: form.responsible,
         phone: form.phone,
         createdBy: user.full_name,
+        labels: config.labels,
         checklist,
         auditorReport: String(form.answers.auditorReport || ''),
         attachmentNames: supplementaryFiles,
@@ -217,19 +290,35 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
   };
 
   const exportXlsx = () => {
+    const photoNames = (record: AuditRecord, key: string) =>
+      record.attachments.filter((attachment) => attachment.filename.startsWith(`${key}:`))
+        .map((attachment) => attachment.filename).join(', ');
     const rows = records.map((r) => ({
-      Data: r.visitDate, PDV: r.pdvName, Endereço: r.address, CNPJ: r.cnpj, Responsável: r.responsible, Telefone: r.phone,
-      'Fachada (foto)': r.attachments.filter((a) => a.filename.startsWith('facade:')).map((a) => a.filename).join(', '),
-      'Fachada adequada': yesNo(r.answers.facade), 'Produto (foto)': r.attachments.filter((a) => a.filename.startsWith('product:')).map((a) => a.filename).join(', '),
-      'Produto adequado': yesNo(r.answers.product), 'Conexões (foto)': r.attachments.filter((a) => a.filename.startsWith('connections:')).map((a) => a.filename).join(', '),
-      'Conexões adequadas': yesNo(r.answers.connections), 'Conexões limpas': yesNo(r.answers.connectionsClean),
-      'Etiquetas (foto)': r.attachments.filter((a) => a.filename.startsWith('labels:')).map((a) => a.filename).join(', '),
-      'Etiquetas no local correto': yesNo(r.answers.labelsCorrect), 'Cliente satisfeito': yesNo(r.answers.customerSatisfied),
-      'Contato do cliente': r.answers.customerContact || '', 'Última assepsia': r.answers.lastAsepsisDate || '',
-      Chamado: r.answers.ticketNumber || '',
-      'Laudo do auditor': r.answers.auditorReport || '',
-      'Arquivos complementares': r.attachments.filter((a) => a.filename.startsWith('document:')).map((a) => a.filename).join(', '),
-      'Registrado por': r.createdBy,
+      [config.labels.visitDate]: r.visitDate,
+      [config.labels.pdvName]: r.pdvName,
+      [config.labels.address]: r.address,
+      [config.labels.cnpj]: r.cnpj,
+      [config.labels.responsible]: r.responsible,
+      [config.labels.phone]: r.phone,
+      [`${config.labels.facade} (fotos)`]: photoNames(r, 'facade'),
+      [formatAuditPdfFieldLabel(config.labels.facade)]: yesNo(r.answers.facade),
+      [`${config.labels.product} (fotos)`]: photoNames(r, 'product'),
+      [formatAuditPdfFieldLabel(config.labels.product)]: yesNo(r.answers.product),
+      [`${config.labels.connections} (fotos)`]: photoNames(r, 'connections'),
+      [formatAuditPdfFieldLabel(config.labels.connections)]: yesNo(r.answers.connections),
+      [formatAuditPdfFieldLabel(config.labels.connectionsClean)]: yesNo(r.answers.connectionsClean),
+      [`${config.labels.labels} (fotos)`]: photoNames(r, 'labels'),
+      [formatAuditPdfFieldLabel(config.labels.labels)]: yesNo(r.answers.labels),
+      [formatAuditPdfFieldLabel(config.labels.labelsCorrect)]: yesNo(r.answers.labelsCorrect),
+      [formatAuditPdfFieldLabel(config.labels.customerSatisfied)]: yesNo(r.answers.customerSatisfied),
+      [config.labels.customerContact]: r.answers.customerContact || '',
+      [config.labels.lastAsepsisDate]: r.answers.lastAsepsisDate || '',
+      [config.labels.ticketNumber]: r.answers.ticketNumber || '',
+      [config.labels.observations]: r.answers.observations || '',
+      [config.labels.auditorReport]: r.answers.auditorReport || '',
+      [config.labels.complementaryFiles]: r.attachments.filter((attachment) => attachment.filename.startsWith('document:'))
+        .map((attachment) => attachment.filename.slice('document:'.length)).join(', '),
+      [config.labels.auditor]: r.createdBy,
     }));
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rows), 'Auditorias');
@@ -238,27 +327,104 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
 
   const exportPdf = () => {
     const doc = new jsPDF({ orientation: 'landscape' });
-    doc.setFontSize(16);
-    doc.text(config.companyName || 'Auditoria Campo', 14, 16);
-    doc.setFontSize(10);
-    doc.text(`Relatório: ${from || 'início'} a ${to || 'hoje'} · ${records.length} visita(s) · Satisfeitos: ${stats.satisfied}`, 14, 23);
+    const colorMatch = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(config.pdfAccentColor);
+    const accent: [number, number, number] = colorMatch
+      ? [Number.parseInt(colorMatch[1], 16), Number.parseInt(colorMatch[2], 16), Number.parseInt(colorMatch[3], 16)]
+      : [30, 64, 115];
+    const luminance = (accent[0] * 299 + accent[1] * 587 + accent[2] * 114) / 1000;
+    const accentText: [number, number, number] = luminance > 155 ? [15, 23, 42] : [255, 255, 255];
+    let titleX = 10;
+    if (config.pdfLogoDataUrl) {
+      const logo = doc.getImageProperties(config.pdfLogoDataUrl);
+      const scale = Math.min(18 / logo.width, 18 / logo.height);
+      const logoWidth = logo.width * scale;
+      const logoHeight = logo.height * scale;
+      const format = config.pdfLogoDataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(config.pdfLogoDataUrl, format, 10 + (18 - logoWidth) / 2, 5 + (18 - logoHeight) / 2, logoWidth, logoHeight);
+      titleX = 32;
+    }
+    doc.setFontSize(15);
+    doc.setTextColor(...accent);
+    doc.text(config.companyName.toLocaleUpperCase('pt-BR'), titleX, 13);
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(config.labels.reportSubtitle, titleX, 19);
+    doc.text(
+      `${formatAuditPdfFieldLabel(config.labels.visitDate)} ${from || 'início'} a ${to || 'hoje'} · ${records.length} registro(s) · ${formatAuditPdfFieldLabel(config.labels.customerSatisfied)} ${stats.satisfied}`,
+      titleX,
+      25
+    );
     autoTable(doc, {
-      startY: 28,
-      head: [['Data', 'PDV', 'Endereço', 'CNPJ', 'Responsável', 'Telefone', 'Fachada', 'Produto', 'Conexões', 'Limpeza', 'Etiquetas', 'Local correto', 'Satisfeito', 'Contato', 'Assepsia', 'Chamado', 'Laudo do auditor', 'Fotos / arquivos']],
+      startY: 30,
+      head: [[
+        formatAuditPdfFieldLabel(config.labels.visitDate),
+        formatAuditPdfFieldLabel(config.labels.pdvName),
+        formatAuditPdfFieldLabel(config.labels.address),
+        formatAuditPdfFieldLabel(config.labels.cnpj),
+        formatAuditPdfFieldLabel(config.labels.responsible),
+        formatAuditPdfFieldLabel(config.labels.phone),
+        formatAuditPdfFieldLabel(config.labels.facade),
+        formatAuditPdfFieldLabel(config.labels.product),
+        formatAuditPdfFieldLabel(config.labels.connections),
+        formatAuditPdfFieldLabel(config.labels.connectionsClean),
+        formatAuditPdfFieldLabel(config.labels.labels),
+        formatAuditPdfFieldLabel(config.labels.labelsCorrect),
+        formatAuditPdfFieldLabel(config.labels.customerSatisfied),
+        formatAuditPdfFieldLabel(config.labels.customerContact),
+        formatAuditPdfFieldLabel(config.labels.lastAsepsisDate),
+        formatAuditPdfFieldLabel(config.labels.ticketNumber),
+        formatAuditPdfFieldLabel(config.labels.observations),
+        formatAuditPdfFieldLabel(config.labels.auditorReport),
+        formatAuditPdfFieldLabel(config.labels.complementaryFiles),
+        formatAuditPdfFieldLabel(config.labels.auditor),
+      ]],
       body: records.map((r) => [r.visitDate, r.pdvName, r.address, r.cnpj, r.responsible, r.phone, yesNo(r.answers.facade), yesNo(r.answers.product),
         yesNo(r.answers.connections), yesNo(r.answers.connectionsClean), yesNo(r.answers.labels), yesNo(r.answers.labelsCorrect),
         yesNo(r.answers.customerSatisfied), String(r.answers.customerContact || ''), String(r.answers.lastAsepsisDate || ''),
-        String(r.answers.ticketNumber || ''), String(r.answers.auditorReport || ''), r.attachments.map((a) => a.filename).join(', ')]),
-      styles: { fontSize: 6 },
+        String(r.answers.ticketNumber || ''), String(r.answers.observations || ''), String(r.answers.auditorReport || ''),
+        r.attachments.filter((attachment) => attachment.filename.startsWith('document:'))
+          .map((attachment) => attachment.filename.slice('document:'.length)).join(', '), r.createdBy]),
+      styles: { fontSize: 5.2 },
+      headStyles: { fillColor: accent, textColor: accentText },
     });
     doc.save('auditoria-campo-refrimaxx.pdf');
   };
 
   const saveConfig = async () => {
     try {
-      await apiFetch('/api/audit/config', { method: 'PUT', body: JSON.stringify(config) });
+      const title = config.companyName.trim();
+      if (!title) throw new Error('Informe o título da Auditoria.');
+      const normalizedConfig = { ...config, companyName: title.toLocaleUpperCase('pt-BR') };
+      await apiFetch('/api/audit/config', { method: 'PUT', body: JSON.stringify(normalizedConfig) });
+      setConfig(normalizedConfig);
       setMessage('Configurações da auditoria salvas.');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Falha ao salvar configurações.'); }
+  };
+  const choosePdfLogo = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setMessage('A logomarca deve estar em formato JPEG, PNG ou WebP.');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setMessage('A imagem da logomarca deve ter no máximo 2 MB.');
+      return;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Não foi possível ler a logomarca.'));
+        reader.readAsDataURL(file);
+      });
+      const prepared = await prepareAuditPhoto(dataUrl, file.name);
+      setConfig((current) => ({ ...current, pdfLogoDataUrl: prepared.dataUrl }));
+      setMessage('Logomarca adicionada ao modelo do PDF. Salve as configurações para aplicar.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Falha ao carregar a logomarca.');
+    }
   };
   const changeDirectory = async () => {
     try {
@@ -286,9 +452,10 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
   );
   const answerField = (key: QuestionKey) => {
     const value = form.answers[key];
+    const label = config.labels[key];
     if (['facade', 'product', 'connections', 'labels'].includes(key)) {
       return <div key={key} className="space-y-2">
-        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">{QUESTION_LABELS[key]}
+        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">{label}
           <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" capture="environment" multiple onChange={(e) => void choosePhotos(e, key)}
             className="mt-1 block w-full text-xs file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:text-blue-700" />
         </label>
@@ -299,14 +466,21 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
       </div>;
     }
     if (['connectionsClean', 'labelsCorrect', 'customerSatisfied'].includes(key)) {
-      return <label key={key} className="block text-xs font-medium text-slate-600 dark:text-slate-300">{QUESTION_LABELS[key]}
+      return <label key={key} className="block text-xs font-medium text-slate-600 dark:text-slate-300">{label}
         <select value={String(value ?? '')} onChange={(e) => setForm((v) => ({ ...v, answers: { ...v.answers, [key]: e.target.value } }))}
           className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm">
           <option value="">Selecione</option><option value="true">Sim</option><option value="false">Não</option>
         </select>
       </label>;
     }
-    return <label key={key} className="block text-xs font-medium text-slate-600 dark:text-slate-300">{QUESTION_LABELS[key]}
+    if (key === 'observations') {
+      return <label key={key} className="block text-xs font-medium text-slate-600 dark:text-slate-300">{label}
+        <textarea value={String(value ?? '')}
+          onChange={(e) => setForm((v) => ({ ...v, answers: { ...v.answers, [key]: e.target.value } }))}
+          rows={4} className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm" />
+      </label>;
+    }
+    return <label key={key} className="block text-xs font-medium text-slate-600 dark:text-slate-300">{label}
       <input type={key === 'lastAsepsisDate' ? 'date' : 'text'} value={String(value ?? '')}
         onChange={(e) => setForm((v) => ({ ...v, answers: { ...v.answers, [key]: e.target.value } }))}
         className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm" />
@@ -315,7 +489,7 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
 
   return <div className="space-y-4">
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div><h2 className="font-display text-xl font-bold">{config.companyName}</h2><p className="text-xs text-slate-500">Registros independentes de Estoque e Oficina</p></div>
+      <div><h2 className="font-display text-xl font-bold">{config.companyName.toLocaleUpperCase('pt-BR')}</h2><p className="text-xs text-slate-500">Registros independentes de Estoque e Oficina</p></div>
       <div className="flex gap-2">
         <button onClick={exportPdf} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs"><Download className="h-4 w-4" />PDF</button>
         <button onClick={exportXlsx} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs"><FileSpreadsheet className="h-4 w-4" />Planilha</button>
@@ -330,20 +504,20 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
       </div>)}
     </div>
     <form onSubmit={save} className="space-y-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-      <h3 className="flex items-center gap-2 font-semibold"><MapPin className="h-4 w-4 text-blue-600" />Identificação do PDV</h3>
+      <h3 className="flex items-center gap-2 font-semibold"><MapPin className="h-4 w-4 text-blue-600" />{config.labels.identitySection}</h3>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {field('Data da visita', 'visitDate', 'date')}{field('Nome do PDV', 'pdvName')}{field('Endereço', 'address')}
-        {field('CNPJ', 'cnpj')}{field('Nome do responsável', 'responsible')}{field('Telefone', 'phone')}
+        {field(config.labels.visitDate, 'visitDate', 'date')}{field(config.labels.pdvName, 'pdvName')}{field(config.labels.address, 'address')}
+        {field(config.labels.cnpj, 'cnpj')}{field(config.labels.responsible, 'responsible')}{field(config.labels.phone, 'phone')}
       </div>
-      <h3 className="border-t border-slate-200 pt-4 font-semibold">Checklist da visita</h3>
+      <h3 className="border-t border-slate-200 pt-4 font-semibold">{config.labels.checklistSection}</h3>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {(Object.keys(QUESTION_LABELS) as QuestionKey[]).filter((key) => config.questions[key]).map(answerField)}
+        {QUESTION_KEYS.filter((key) => config.questions[key]).map(answerField)}
       </div>
-      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">Arquivos complementares (PDF)
+      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">{config.labels.complementaryFiles}
         <input type="file" accept="application/pdf" multiple onChange={(e) => void choosePhotos(e, 'document')}
           className="mt-1 block w-full text-xs file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:text-blue-700" />
       </label>
-      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">Laudo do auditor
+      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">{config.labels.auditorReport}
         <textarea value={String(form.answers.auditorReport || '')}
           onChange={(e) => setForm((v) => ({ ...v, answers: { ...v.answers, auditorReport: e.target.value } }))}
           rows={5} placeholder="Descreva as condições encontradas, orientações e conclusão da visita."
@@ -361,14 +535,45 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
     {manager && <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold"><Settings2 className="h-4 w-4" />Configurações da Auditoria</summary>
       <div className="mt-4 space-y-4">
-        <label className="block text-xs">Nome / identificação do módulo
-          <input value={config.companyName} onChange={(e) => setConfig((v) => ({ ...v, companyName: e.target.value }))}
+        {canConfigure && <>
+        <label className="block text-xs">Título do módulo e do PDF (maiúsculas)
+          <input value={config.companyName} onChange={(e) => setConfig((v) => ({ ...v, companyName: e.target.value.toLocaleUpperCase('pt-BR') }))}
             className="mt-1 w-full max-w-lg rounded-lg border bg-transparent px-3 py-2 text-sm" />
         </label>
-        <div className="grid gap-2 sm:grid-cols-2">{(Object.keys(QUESTION_LABELS) as QuestionKey[]).map((key) =>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-xs">Cor de destaque do PDF
+            <input type="color" value={config.pdfAccentColor}
+              onChange={(e) => setConfig((v) => ({ ...v, pdfAccentColor: e.target.value }))}
+              className="mt-1 block h-9 w-16 cursor-pointer rounded border bg-transparent p-1" />
+          </label>
+          <label className="block text-xs">Logomarca opcional do PDF (JPEG, PNG ou WebP; até 2 MB)
+            <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => void choosePdfLogo(e)}
+              className="mt-1 block w-full text-xs" />
+            {config.pdfLogoDataUrl && <span className="mt-2 flex items-center gap-3">
+              <img src={config.pdfLogoDataUrl} alt="Prévia da logomarca do PDF" className="h-12 max-w-32 rounded border bg-white object-contain p-1" />
+              <button type="button" onClick={() => setConfig((v) => ({ ...v, pdfLogoDataUrl: '' }))}
+                className="rounded border px-2 py-1 text-[11px]">Remover logo</button>
+            </span>}
+          </label>
+        </div>
+        <div className="space-y-2 border-t pt-3">
+          <div className="text-xs font-semibold">Rótulos editáveis do formulário e do PDF</div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {(Object.keys(DEFAULT_AUDIT_LABELS) as Array<keyof AuditLabels>).map((key) => (
+              <label key={key} className="block text-[11px] text-slate-600 dark:text-slate-300">
+                {LABEL_SETTING_TITLES[key]}
+                <input value={config.labels[key]}
+                  onChange={(e) => setConfig((v) => ({ ...v, labels: { ...v.labels, [key]: e.target.value } }))}
+                  className="mt-1 w-full rounded-lg border bg-transparent px-2 py-1.5 text-xs" />
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">{QUESTION_KEYS.map((key) =>
           <label key={key} className="flex items-center gap-2 text-xs"><input type="checkbox" checked={config.questions[key]}
-            onChange={(e) => setConfig((v) => ({ ...v, questions: { ...v.questions, [key]: e.target.checked } }))} />{QUESTION_LABELS[key]}</label>)}</div>
+            onChange={(e) => setConfig((v) => ({ ...v, questions: { ...v.questions, [key]: e.target.checked } }))} />{config.labels[key]}</label>)}</div>
         <button onClick={() => void saveConfig()} className="rounded-lg border px-3 py-2 text-xs">Salvar configuração</button>
+            </>}
         <button onClick={() => void createBackup()} className="ml-2 rounded-lg border px-3 py-2 text-xs">Criar backup independente</button>
         <div className="border-t pt-3">
           <div className="mb-1 text-xs font-medium">Pasta independente de dados e anexos</div>
@@ -392,8 +597,9 @@ export const FieldAuditView: React.FC<{ user: AuthUser }> = ({ user }) => {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div><div className="font-semibold">{record.pdvName || 'PDV sem nome'} <span className="ml-1 text-xs font-normal text-slate-500">· {record.visitDate}</span></div>
             <div className="text-xs text-slate-500">{record.address} · {record.responsible} · {record.phone}</div>
-            <div className="mt-1 text-xs">Cliente satisfeito: <strong>{yesNo(record.answers.customerSatisfied)}</strong> · Chamado: {String(record.answers.ticketNumber || '—')}</div>
-            {record.answers.auditorReport && <div className="mt-2 whitespace-pre-wrap text-xs"><strong>Laudo:</strong> {record.answers.auditorReport}</div>}
+            <div className="mt-1 text-xs">{config.labels.customerSatisfied}: <strong>{yesNo(record.answers.customerSatisfied)}</strong> · {config.labels.ticketNumber}: {String(record.answers.ticketNumber || '—')}</div>
+            {record.answers.observations && <div className="mt-1 whitespace-pre-wrap text-xs"><strong>{config.labels.observations}:</strong> {record.answers.observations}</div>}
+            {record.answers.auditorReport && <div className="mt-2 whitespace-pre-wrap text-xs"><strong>{config.labels.auditorReport}:</strong> {record.answers.auditorReport}</div>}
           </div>
           <button onClick={() => edit(record)} className="rounded-lg border px-3 py-1.5 text-xs">Editar</button>
         </div>

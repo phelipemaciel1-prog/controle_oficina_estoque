@@ -8,16 +8,59 @@ import { getTecPaths } from './paths.ts';
 export type AuditConfig = {
   companyName: string;
   questions: Record<string, boolean>;
+  labels: Record<string, string>;
+  pdfAccentColor: string;
+  pdfLogoDataUrl: string;
 };
 
 export const DEFAULT_AUDIT_CONFIG: AuditConfig = {
-  companyName: 'Auditoria Campo Refrimaxx',
+  companyName: 'AUDITORIA REFRIMAXX (CAMPO)',
   questions: {
     facade: true, product: true, connections: true, connectionsClean: true,
     labels: true, labelsCorrect: true, customerSatisfied: true,
-    customerContact: true, lastAsepsisDate: true, ticketNumber: true,
+    customerContact: true, lastAsepsisDate: true, ticketNumber: true, observations: true,
   },
+  labels: {
+    visitDate: 'Data da visita', pdvName: 'Nome do PDV', address: 'Endereço', cnpj: 'CNPJ',
+    responsible: 'Nome do responsável', phone: 'Telefone', facade: 'Foto da fachada',
+    product: 'Foto do produto', connections: 'Foto das conexões / mangueiras',
+    connectionsClean: 'Conexões / mangueiras estão limpas?', labels: 'Foto das etiquetas',
+    labelsCorrect: 'Etiquetas estão no local correto?', customerSatisfied: 'Cliente satisfeito?',
+    customerContact: 'Contato do cliente', lastAsepsisDate: 'Data da última assepsia',
+    ticketNumber: 'Chamado', observations: 'Observações', auditorReport: 'Laudo do auditor',
+    complementaryFiles: 'Arquivos complementares (PDF)', identitySection: 'Identificação do PDV',
+    checklistSection: 'Checklist da auditoria', reportSection: 'Laudo do auditor',
+    complementaryFilesSection: 'Arquivos complementares', photosSection: 'Registro fotográfico',
+    photosContinuation: 'Registro fotográfico (continuação)', reportSubtitle: 'RELATÓRIO DE AUDITORIA DE CAMPO',
+    dataSection: 'DADOS', checklistNameColumn: 'VERIFICAÇÃO', checklistValueColumn: 'RESULTADO',
+    auditor: 'Auditor', generatedAt: 'Gerado em', page: 'Página',
+  },
+  pdfAccentColor: '#1e4073',
+  pdfLogoDataUrl: '',
 };
+
+type AuditConfigPatch = Partial<Omit<AuditConfig, 'questions' | 'labels'>> & {
+  questions?: Record<string, boolean>;
+  labels?: Record<string, string>;
+};
+
+function mergeAuditConfig(stored: AuditConfigPatch, updates: AuditConfigPatch = {}): AuditConfig {
+  return {
+    ...DEFAULT_AUDIT_CONFIG,
+    ...stored,
+    ...updates,
+    questions: {
+      ...DEFAULT_AUDIT_CONFIG.questions,
+      ...stored.questions,
+      ...updates.questions,
+    },
+    labels: {
+      ...DEFAULT_AUDIT_CONFIG.labels,
+      ...stored.labels,
+      ...updates.labels,
+    },
+  };
+}
 
 export function auditDirectory(): string {
   const defaultDir = path.join(getTecPaths().root, 'auditoria_campo_refrimaxx');
@@ -53,14 +96,16 @@ export function getAuditConfig() {
   const db = openAuditDb(directory);
   const row = db.prepare("SELECT value_json FROM audit_config WHERE key = 'config'").get() as { value_json: string };
   db.close();
-  return { config: { ...DEFAULT_AUDIT_CONFIG, ...JSON.parse(row.value_json) }, directory };
+  return { config: mergeAuditConfig(JSON.parse(row.value_json)), directory };
 }
 
-export function saveAuditConfig(config: AuditConfig) {
+export function saveAuditConfig(config: AuditConfigPatch) {
   const directory = auditDirectory();
   const db = openAuditDb(directory);
+  const row = db.prepare("SELECT value_json FROM audit_config WHERE key = 'config'").get() as { value_json: string };
+  const stored = JSON.parse(row.value_json) as AuditConfigPatch;
   db.prepare("INSERT INTO audit_config(key, value_json) VALUES ('config', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json")
-    .run(JSON.stringify({ ...DEFAULT_AUDIT_CONFIG, ...config }));
+    .run(JSON.stringify(mergeAuditConfig(stored, config)));
   db.close();
 }
 

@@ -12,12 +12,29 @@ from typing import Any, Dict, Optional
 from paths import get_tec_paths
 
 DEFAULT_AUDIT_CONFIG: Dict[str, Any] = {
-    "companyName": "Auditoria Campo Refrimaxx",
+    "companyName": "AUDITORIA REFRIMAXX (CAMPO)",
     "questions": {
         "facade": True, "product": True, "connections": True, "connectionsClean": True,
         "labels": True, "labelsCorrect": True, "customerSatisfied": True,
-        "customerContact": True, "lastAsepsisDate": True, "ticketNumber": True,
+        "customerContact": True, "lastAsepsisDate": True, "ticketNumber": True, "observations": True,
     },
+    "labels": {
+        "visitDate": "Data da visita", "pdvName": "Nome do PDV", "address": "Endereço", "cnpj": "CNPJ",
+        "responsible": "Nome do responsável", "phone": "Telefone", "facade": "Foto da fachada",
+        "product": "Foto do produto", "connections": "Foto das conexões / mangueiras",
+        "connectionsClean": "Conexões / mangueiras estão limpas?", "labels": "Foto das etiquetas",
+        "labelsCorrect": "Etiquetas estão no local correto?", "customerSatisfied": "Cliente satisfeito?",
+        "customerContact": "Contato do cliente", "lastAsepsisDate": "Data da última assepsia",
+        "ticketNumber": "Chamado", "observations": "Observações", "auditorReport": "Laudo do auditor",
+        "complementaryFiles": "Arquivos complementares (PDF)", "identitySection": "Identificação do PDV",
+        "checklistSection": "Checklist da auditoria", "reportSection": "Laudo do auditor",
+        "complementaryFilesSection": "Arquivos complementares", "photosSection": "Registro fotográfico",
+        "photosContinuation": "Registro fotográfico (continuação)", "reportSubtitle": "RELATÓRIO DE AUDITORIA DE CAMPO",
+        "dataSection": "DADOS", "checklistNameColumn": "VERIFICAÇÃO", "checklistValueColumn": "RESULTADO",
+        "auditor": "Auditor", "generatedAt": "Gerado em", "page": "Página",
+    },
+    "pdfAccentColor": "#1e4073",
+    "pdfLogoDataUrl": "",
 }
 
 
@@ -66,16 +83,24 @@ def get_config() -> Dict[str, Any]:
     row = conn.execute("SELECT value_json FROM audit_config WHERE key='config'").fetchone()
     conn.close()
     config = dict(DEFAULT_AUDIT_CONFIG)
-    config.update(json.loads(row["value_json"]))
+    stored = json.loads(row["value_json"])
+    config.update(stored)
     config["questions"] = {**DEFAULT_AUDIT_CONFIG["questions"], **config.get("questions", {})}
+    config["labels"] = {**DEFAULT_AUDIT_CONFIG["labels"], **config.get("labels", {})}
     return config
 
 
 def save_config(config: Dict[str, Any]) -> None:
-    result = dict(DEFAULT_AUDIT_CONFIG)
-    result.update(config)
-    result["questions"] = {**DEFAULT_AUDIT_CONFIG["questions"], **config.get("questions", {})}
     conn = open_audit_db()
+    row = conn.execute("SELECT value_json FROM audit_config WHERE key='config'").fetchone()
+    stored = json.loads(row["value_json"]) if row else {}
+    result = {**DEFAULT_AUDIT_CONFIG, **stored, **config}
+    result["questions"] = {
+        **DEFAULT_AUDIT_CONFIG["questions"], **stored.get("questions", {}), **config.get("questions", {})
+    }
+    result["labels"] = {
+        **DEFAULT_AUDIT_CONFIG["labels"], **stored.get("labels", {}), **config.get("labels", {})
+    }
     conn.execute("INSERT INTO audit_config(key,value_json) VALUES ('config',?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
                  (json.dumps(result, ensure_ascii=False),))
     conn.commit()

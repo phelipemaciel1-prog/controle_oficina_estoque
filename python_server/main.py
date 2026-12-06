@@ -2929,8 +2929,8 @@ def get_audit_settings(user: Dict[str, Any] = Depends(require_audit_access)):
 
 @app.put("/api/audit/config")
 def put_audit_settings(payload: Dict[str, Any], user: Dict[str, Any] = Depends(require_audit_access)):
-    if user["role"] not in ("ADMINISTRADOR", "SUPERVISOR"):
-        raise HTTPException(status_code=403, detail="Somente Administrador ou Supervisor pode configurar a auditoria.")
+    if user["role"] != "ADMINISTRADOR":
+        raise HTTPException(status_code=403, detail="Somente Administrador pode configurar a auditoria.")
     save_audit_config(payload)
     return {"ok": True}
 

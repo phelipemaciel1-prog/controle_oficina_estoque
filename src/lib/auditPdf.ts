@@ -6,8 +6,80 @@ export type AuditPdfPhoto = {
   dataUrl: string;
 };
 
+export type AuditLabels = {
+  visitDate: string;
+  pdvName: string;
+  address: string;
+  cnpj: string;
+  responsible: string;
+  phone: string;
+  facade: string;
+  product: string;
+  connections: string;
+  connectionsClean: string;
+  labels: string;
+  labelsCorrect: string;
+  customerSatisfied: string;
+  customerContact: string;
+  lastAsepsisDate: string;
+  ticketNumber: string;
+  observations: string;
+  auditorReport: string;
+  complementaryFiles: string;
+  identitySection: string;
+  checklistSection: string;
+  reportSection: string;
+  complementaryFilesSection: string;
+  photosSection: string;
+  photosContinuation: string;
+  reportSubtitle: string;
+  dataSection: string;
+  checklistNameColumn: string;
+  checklistValueColumn: string;
+  auditor: string;
+  generatedAt: string;
+  page: string;
+};
+
+export const DEFAULT_AUDIT_LABELS: AuditLabels = {
+  visitDate: 'Data da visita',
+  pdvName: 'Nome do PDV',
+  address: 'Endereço',
+  cnpj: 'CNPJ',
+  responsible: 'Nome do responsável',
+  phone: 'Telefone',
+  facade: 'Foto da fachada',
+  product: 'Foto do produto',
+  connections: 'Foto das conexões / mangueiras',
+  connectionsClean: 'Conexões / mangueiras estão limpas?',
+  labels: 'Foto das etiquetas',
+  labelsCorrect: 'Etiquetas estão no local correto?',
+  customerSatisfied: 'Cliente satisfeito?',
+  customerContact: 'Contato do cliente',
+  lastAsepsisDate: 'Data da última assepsia',
+  ticketNumber: 'Chamado',
+  observations: 'Observações',
+  auditorReport: 'Laudo do auditor',
+  complementaryFiles: 'Arquivos complementares (PDF)',
+  identitySection: 'Identificação do PDV',
+  checklistSection: 'Checklist da auditoria',
+  reportSection: 'Laudo do auditor',
+  complementaryFilesSection: 'Arquivos complementares',
+  photosSection: 'Registro fotográfico',
+  photosContinuation: 'Registro fotográfico (continuação)',
+  reportSubtitle: 'RELATÓRIO DE AUDITORIA DE CAMPO',
+  dataSection: 'DADOS',
+  checklistNameColumn: 'VERIFICAÇÃO',
+  checklistValueColumn: 'RESULTADO',
+  auditor: 'Auditor',
+  generatedAt: 'Gerado em',
+  page: 'Página',
+};
+
 export type AuditPdfInput = {
   companyName: string;
+  pdfLogoDataUrl?: string;
+  pdfAccentColor: string;
   visitDate: string;
   pdvName: string;
   address: string;
@@ -15,6 +87,7 @@ export type AuditPdfInput = {
   responsible: string;
   phone: string;
   createdBy: string;
+  labels: AuditLabels;
   checklist: Array<{ label: string; value: string }>;
   auditorReport: string;
   attachmentNames: string[];
@@ -22,6 +95,21 @@ export type AuditPdfInput = {
 };
 
 const clean = (value: string | undefined) => value?.trim() || '—';
+
+function colorFromHex(value: string): [number, number, number] {
+  const match = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(value);
+  return match ? [Number.parseInt(match[1], 16), Number.parseInt(match[2], 16), Number.parseInt(match[3], 16)] : [30, 64, 115];
+}
+
+function textColorFor(background: [number, number, number]): [number, number, number] {
+  const luminance = (background[0] * 299 + background[1] * 587 + background[2] * 114) / 1000;
+  return luminance > 155 ? [15, 23, 42] : [255, 255, 255];
+}
+
+export function formatAuditPdfFieldLabel(value: string): string {
+  const label = value.replace(/\?/g, '').trim().replace(/:+$/, '');
+  return `${label}:`;
+}
 
 export function createAuditPdf(input: AuditPdfInput): jsPDF {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -31,24 +119,52 @@ export function createAuditPdf(input: AuditPdfInput): jsPDF {
   const contentWidth = pageWidth - margin * 2;
   const generatedAt = new Date().toLocaleString('pt-BR');
   const visitDate = input.visitDate.split('-').reverse().join('/');
+  const accent = colorFromHex(input.pdfAccentColor);
+  const accentText = textColorFor(accent);
 
-  doc.setFillColor(15, 41, 68);
+  doc.setFillColor(...accent);
   doc.rect(0, 0, pageWidth, 31, 'F');
-  doc.setTextColor(255, 255, 255);
+  let titleX = margin;
+  if (input.pdfLogoDataUrl) {
+    const boxX = margin;
+    const boxY = 5;
+    const boxSize = 21;
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(boxX, boxY, boxSize, boxSize, 2, 2, 'F');
+    const logo = doc.getImageProperties(input.pdfLogoDataUrl);
+    const scale = Math.min(17 / logo.width, 17 / logo.height);
+    const logoWidth = logo.width * scale;
+    const logoHeight = logo.height * scale;
+    const format = input.pdfLogoDataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+    doc.addImage(
+      input.pdfLogoDataUrl,
+      format,
+      boxX + (boxSize - logoWidth) / 2,
+      boxY + (boxSize - logoHeight) / 2,
+      logoWidth,
+      logoHeight
+    );
+    titleX = margin + boxSize + 6;
+  }
+  doc.setTextColor(...accentText);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(15);
-  doc.text(clean(input.companyName), margin, 12);
+  doc.setFontSize(13);
+  const titleLines = doc.splitTextToSize(clean(input.companyName).toLocaleUpperCase('pt-BR'), pageWidth - titleX - margin);
+  doc.text(titleLines.slice(0, 1), titleX, 12);
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
-  doc.text('RELATÓRIO DE AUDITORIA DE CAMPO', margin, 19);
-  doc.setTextColor(219, 234, 254);
-  doc.text(`Visita: ${visitDate}   |   Auditor: ${clean(input.createdBy)}`, margin, 26);
+  doc.text(input.labels.reportSubtitle, titleX, 19);
+  doc.text(
+    `${formatAuditPdfFieldLabel(input.labels.visitDate)} ${visitDate}   |   ${formatAuditPdfFieldLabel(input.labels.auditor)} ${clean(input.createdBy)}`,
+    titleX,
+    26
+  );
 
   let currentY = 38;
   const section = (title: string) => {
     doc.setFillColor(239, 246, 255);
     doc.roundedRect(margin, currentY - 4.5, contentWidth, 8, 1.5, 1.5, 'F');
-    doc.setFillColor(37, 99, 235);
+    doc.setFillColor(...accent);
     doc.rect(margin, currentY - 4.5, 1.5, 8, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
@@ -60,41 +176,43 @@ export function createAuditPdf(input: AuditPdfInput): jsPDF {
     (doc as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ??
     currentY + 18;
 
-  section('IDENTIFICAÇÃO DO PDV');
+  section(input.labels.identitySection);
   autoTable(doc, {
     startY: currentY,
     margin: { left: margin, right: margin },
     tableWidth: contentWidth,
-    head: [['CAMPO', 'INFORMAÇÃO', 'CAMPO', 'INFORMAÇÃO']],
+    head: [[input.labels.dataSection]],
     body: [
-      ['Data da visita', visitDate, 'CNPJ', clean(input.cnpj)],
-      ['PDV', clean(input.pdvName), 'Responsável', clean(input.responsible)],
-      ['Endereço', clean(input.address), 'Telefone', clean(input.phone)],
+      [`${formatAuditPdfFieldLabel(input.labels.visitDate)} ${visitDate}`],
+      [`${formatAuditPdfFieldLabel(input.labels.pdvName)} ${clean(input.pdvName)}`],
+      [`${formatAuditPdfFieldLabel(input.labels.address)} ${clean(input.address)}`],
+      [`${formatAuditPdfFieldLabel(input.labels.cnpj)} ${clean(input.cnpj)}`],
+      [`${formatAuditPdfFieldLabel(input.labels.responsible)} ${clean(input.responsible)}`],
+      [`${formatAuditPdfFieldLabel(input.labels.phone)} ${clean(input.phone)}`],
     ],
     styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.4, textColor: [30, 41, 59] },
-    headStyles: { fillColor: [30, 64, 115], textColor: 255, fontStyle: 'bold' },
+    headStyles: { fillColor: accent, textColor: accentText, fontStyle: 'bold' },
     alternateRowStyles: { fillColor: [248, 250, 252] },
-    columnStyles: { 0: { cellWidth: 26 }, 1: { cellWidth: 65 }, 2: { cellWidth: 26 }, 3: { cellWidth: 'auto' } },
   });
   currentY = lastTableY() + 8;
 
   if (input.checklist.length) {
-    section('CHECKLIST DA AUDITORIA');
+    section(input.labels.checklistSection);
     autoTable(doc, {
       startY: currentY,
       margin: { left: margin, right: margin },
       tableWidth: contentWidth,
-      head: [['VERIFICAÇÃO', 'RESULTADO']],
-      body: input.checklist.map((item) => [item.label, clean(item.value)]),
+      head: [[input.labels.checklistNameColumn, input.labels.checklistValueColumn]],
+      body: input.checklist.map((item) => [formatAuditPdfFieldLabel(item.label), clean(item.value)]),
       styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 2.5, textColor: [30, 41, 59] },
-      headStyles: { fillColor: [30, 64, 115], textColor: 255, fontStyle: 'bold' },
+      headStyles: { fillColor: accent, textColor: accentText, fontStyle: 'bold' },
       alternateRowStyles: { fillColor: [248, 250, 252] },
       columnStyles: { 0: { cellWidth: 112 }, 1: { cellWidth: 'auto' } },
     });
     currentY = lastTableY() + 8;
   }
 
-  section('LAUDO DO AUDITOR');
+  section(input.labels.reportSection);
   autoTable(doc, {
     startY: currentY,
     margin: { left: margin, right: margin },
@@ -106,7 +224,7 @@ export function createAuditPdf(input: AuditPdfInput): jsPDF {
   currentY = lastTableY() + 8;
 
   if (input.attachmentNames.length) {
-    section('ARQUIVOS COMPLEMENTARES');
+    section(input.labels.complementaryFilesSection);
     autoTable(doc, {
       startY: currentY,
       margin: { left: margin, right: margin },
@@ -119,7 +237,7 @@ export function createAuditPdf(input: AuditPdfInput): jsPDF {
   }
 
   if (input.photos.length) {
-    section('REGISTRO FOTOGRÁFICO');
+    section(input.labels.photosSection);
     const cardWidth = (contentWidth - 8) / 2;
     const cardHeight = 66;
     const imageHeight = 49;
@@ -128,7 +246,7 @@ export function createAuditPdf(input: AuditPdfInput): jsPDF {
       if (column === 0 && currentY + cardHeight > pageHeight - 18) {
         doc.addPage();
         currentY = 18;
-        section('REGISTRO FOTOGRÁFICO (CONTINUAÇÃO)');
+        section(input.labels.photosContinuation);
       }
       const x = margin + column * (cardWidth + 8);
       doc.setFillColor(248, 250, 252);
@@ -162,8 +280,8 @@ export function createAuditPdf(input: AuditPdfInput): jsPDF {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(100, 116, 139);
-    doc.text(`${clean(input.companyName)} - Gerado em ${generatedAt}`, margin, pageHeight - 7);
-    doc.text(`Página ${page}/${pageCount}`, pageWidth - margin, pageHeight - 7, { align: 'right' });
+    doc.text(`${clean(input.companyName)} - ${formatAuditPdfFieldLabel(input.labels.generatedAt)} ${generatedAt}`, margin, pageHeight - 7);
+    doc.text(`${formatAuditPdfFieldLabel(input.labels.page)} ${page}/${pageCount}`, pageWidth - margin, pageHeight - 7, { align: 'right' });
   }
 
   return doc;
