@@ -69,7 +69,7 @@ test('keeps an explicit in-progress workshop status visible despite a stale comp
   assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUÍDA' })), false);
 });
 
-test('marks RGs only for open workshop orders with a budget or reprocess order number', () => {
+test('marks RGs for any workshop order with a budget or reprocess number, including completed orders', () => {
   const marked = getWorkshopOrderRgs([
     order({ id: 'budget', rg: 'RG-100', osOrcamento: 'ORC-1', osReprocesso: '' }),
     order({ id: 'reprocess', rg: 'RG.200', osOrcamento: '', osReprocesso: 'REP-2' }),
@@ -77,7 +77,7 @@ test('marks RGs only for open workshop orders with a budget or reprocess order n
     order({ id: 'completed', rg: 'RG-400', osOrcamento: 'ORC-4', situacaoAtual: 'CONCLUÍDO', statusOS: '' }),
   ]);
 
-  assert.deepEqual([...marked], ['RG100', 'RG200']);
+  assert.deepEqual([...marked], ['RG100', 'RG200', 'RG400']);
 });
 
 test('previews conflicts and preserves the full source record while filling empty fields', () => {

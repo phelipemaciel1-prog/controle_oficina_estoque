@@ -65,13 +65,11 @@ export function isWorkshopOrderOpen(order: ServiceOrder): boolean {
 }
 
 export function getWorkshopOrderRgs(orders: ServiceOrder[]): Set<string> {
-  const openOrdersWithNumber = orders.filter(
-    (order) =>
-      isWorkshopOrderOpen(order) &&
-      Boolean((order.osOrcamento || '').trim() || (order.osReprocesso || '').trim())
+  const ordersWithNumber = orders.filter(
+    (order) => Boolean((order.osOrcamento || '').trim() || (order.osReprocesso || '').trim())
   );
   return new Set(
-    openOrdersWithNumber
+    ordersWithNumber
       .map((order) => normalizeOrderRgForLookup(order.rg))
       .filter(Boolean)
   );

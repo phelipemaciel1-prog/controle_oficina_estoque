@@ -53,7 +53,7 @@ export function createSyncSnapshotBackup(
 
   const manifest = {
     app: 'ESTOQUE TEC. MOVIMENTAÇÃO',
-    version: '2.8.0',
+    version: '2.8.1',
     createdAt: new Date().toISOString(),
     createdBy: actorName,
     backupType: 'AUTOMATICO',
@@ -94,7 +94,7 @@ export async function createFullBackup(
   const equipCount = (db.prepare('SELECT COUNT(*) as c FROM equipments WHERE is_active = 1').get() as { c: number }).c;
   const manifest = {
     app: 'ESTOQUE TEC. MOVIMENTAÇÃO',
-    version: '2.8.0',
+    version: '2.8.1',
     createdAt: new Date().toISOString(),
     createdBy: actorName,
     backupType,
