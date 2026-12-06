@@ -59,7 +59,7 @@ jobs:
           Copy-Item windows_scripts/*.bat release_bundle/
           Copy-Item windows_scripts/*.vbs release_bundle/
           Copy-Item -Recurse docs release_bundle/docs
-          @{ version = "2.8.1"; builtAt = (Get-Date).ToString("o") } | ConvertTo-Json | Set-Content release_bundle/manifest.json -Encoding UTF8
+          @{ version = "2.8.2"; builtAt = (Get-Date).ToString("o") } | ConvertTo-Json | Set-Content release_bundle/manifest.json -Encoding UTF8
           Compress-Archive -Path release_bundle/* -DestinationPath ControleEstoqueTEC-Windows-x64.zip -Force
 
       - name: Compilar Instalador de Um Clique (Setup.exe via Inno Setup)

@@ -74,7 +74,9 @@ export function listAuditRecords(filters: { from?: string; to?: string; pdv?: st
     id: row.id, visitDate: row.visit_date, pdvName: row.pdv_name, address: row.address,
     cnpj: row.cnpj, responsible: row.responsible, phone: row.phone,
     answers: JSON.parse(row.answers_json), createdBy: row.created_by, createdAt: row.created_at,
-    attachments: db.prepare('SELECT id, filename, mime_type FROM audit_attachments WHERE record_id = ? ORDER BY id').all(row.id),
+    attachments: db
+      .prepare('SELECT id, filename, mime_type FROM audit_attachments WHERE record_id = ? ORDER BY id')
+      .all(row.id) as Array<{ id: number; filename: string; mime_type: string }>,
   }));
   db.close();
   return result;

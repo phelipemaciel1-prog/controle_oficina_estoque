@@ -45,7 +45,7 @@ import {
   type StockColumnsAdminConfig,
 } from '../types';
 import type { ServiceOrder } from '../oficina/types';
-import { getWorkshopOrderRgs } from '../oficina/utils/orderIntegration';
+import { getWorkshopOrderRgs, normalizeOrderRgForLookup } from '../oficina/utils/orderIntegration';
 import { loadOrdersWithMigration, normalizeOrderRecord } from '../oficina/utils/storageMigration';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { BatchFiscalModal } from './BatchFiscalModal';
