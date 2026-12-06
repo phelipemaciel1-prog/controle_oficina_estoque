@@ -79,6 +79,27 @@ def ensure_tec_directories(custom_root: str | None = None) -> Dict[str, str]:
     return paths
 
 
+def save_configured_root(root: str) -> None:
+    marker = get_app_base_dir() / "tec_paths.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=".tec_paths-",
+            suffix=".tmp",
+            dir=marker.parent,
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump({"root": str(Path(root).resolve())}, temporary, indent=2)
+        os.replace(temporary_path, marker)
+    finally:
+        if temporary_path and temporary_path.exists():
+            temporary_path.unlink()
+
+
 def _is_within_directory(base_dir: str, candidate: str) -> bool:
     base = os.path.normcase(os.path.abspath(base_dir))
     target = os.path.normcase(os.path.abspath(candidate))
@@ -148,3 +169,16 @@ def resolve_safe_subpath(base_dir: str, rel_path: str) -> Path:
     if target != base and base not in target.parents:
         raise ValueError("Caminho de arquivo inválido.")
     return target
+
+
+def rename_file_without_overwrite(old_path: Path, new_path: Path) -> bool:
+    source = old_path.resolve()
+    target = new_path.resolve()
+    if source == target:
+        return False
+    if not source.is_file():
+        raise FileNotFoundError(f"Arquivo vinculado não encontrado: {source.name}.")
+    if target.exists():
+        raise FileExistsError(f"Já existe um arquivo chamado {target.name}.")
+    source.rename(target)
+    return True

@@ -4,15 +4,16 @@ import os
 import sqlite3
 import tempfile
 import unicodedata
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
 from auth import hash_password
-from paths import ensure_tec_directories, get_backup_directory, get_bundled_resource_dir
+from paths import ensure_tec_directories, get_app_base_dir, get_backup_directory, get_bundled_resource_dir
 
-APP_VERSION = "2.7.2"
+APP_VERSION = "2.7.3"
 CURRENT_SCHEMA_VERSION = 2
 
 DEFAULT_USER_COLUMNS = ["cdd", "rg", "logomarca", "modelo", "etiqueta", "status", "condicao", "data_estoque"]
@@ -44,6 +45,80 @@ def norm_pt_sql(value: Any) -> str:
 def get_db_path() -> Path:
     paths = ensure_tec_directories()
     return Path(paths["banco_de_dados"]) / "tec_estoque.db"
+
+
+def copy_tec_data_directory(new_root: str) -> Dict[str, str]:
+    if not os.path.isabs(new_root):
+        raise ValueError("Informe um caminho absoluto para a nova pasta de dados.")
+
+    source_root = Path(ensure_tec_directories()["root"]).resolve()
+    target_root = Path(new_root).expanduser().resolve()
+    if target_root == Path(target_root.anchor):
+        raise ValueError("Escolha uma pasta específica, não a raiz de uma unidade.")
+    if target_root == source_root:
+        return ensure_tec_directories(str(source_root))
+    if source_root in target_root.parents or target_root in source_root.parents:
+        raise ValueError("A nova pasta não pode ficar dentro da pasta atual nem conter a pasta atual.")
+
+    app_root = get_app_base_dir().resolve()
+    if target_root == app_root or app_root in target_root.parents:
+        raise ValueError("Escolha uma pasta fora dos arquivos do programa.")
+    if target_root.exists():
+        if not target_root.is_dir():
+            raise ValueError("O destino informado não é uma pasta.")
+        if any(target_root.iterdir()):
+            raise ValueError("A nova pasta precisa estar vazia para evitar sobrescrever dados existentes.")
+
+    source_db_path = get_db_path().resolve()
+    if not source_db_path.is_file():
+        raise ValueError("O banco de dados atual não foi encontrado; a pasta não foi alterada.")
+
+    target_root.parent.mkdir(parents=True, exist_ok=True)
+    staging_root = target_root.with_name(
+        f".{target_root.name}.migration-{uuid.uuid4().hex}"
+    )
+    try:
+        relative_db_path = source_db_path.relative_to(source_root)
+
+        def ignore_sqlite_sidecars(directory: str, names: list[str]) -> list[str]:
+            if Path(directory).resolve() != source_db_path.parent:
+                return []
+            return [
+                name
+                for name in names
+                if name in {
+                    relative_db_path.name,
+                    f"{relative_db_path.name}-wal",
+                    f"{relative_db_path.name}-shm",
+                    f"{relative_db_path.name}-journal",
+                }
+            ]
+
+        shutil.copytree(source_root, staging_root, ignore=ignore_sqlite_sidecars)
+        staged_db_path = staging_root / relative_db_path
+        staged_db_path.parent.mkdir(parents=True, exist_ok=True)
+        source_conn = sqlite3.connect(str(source_db_path), timeout=30)
+        target_conn = sqlite3.connect(str(staged_db_path), timeout=30)
+        try:
+            source_conn.backup(target_conn)
+            integrity = target_conn.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise ValueError("A cópia do banco de dados não passou na validação de integridade.")
+        finally:
+            target_conn.close()
+            source_conn.close()
+
+        if target_root.exists():
+            if any(target_root.iterdir()):
+                raise ValueError("O destino recebeu arquivos durante a cópia; nenhum dado foi substituído.")
+            target_root.rmdir()
+        os.replace(staging_root, target_root)
+    except Exception:
+        if staging_root.exists():
+            shutil.rmtree(staging_root)
+        raise
+
+    return ensure_tec_directories(str(target_root))
 
 
 def get_connection() -> sqlite3.Connection:

@@ -48,36 +48,59 @@ const LEGACY_CONFIG_KEYS = [
   'c_oficina_config',
 ];
 
-export function normalizeOrderRecord(raw: Partial<ServiceOrder>, idx: number): ServiceOrder {
+export function normalizeOrderRecord(
+  raw: Partial<ServiceOrder> | Record<string, unknown>,
+  idx: number
+): ServiceOrder {
+  const record: Record<string, unknown> = { ...raw };
+  const normalizedKeys = new Map(
+    Object.keys(record).map((key) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), key])
+  );
+  const value = (key: string): unknown => {
+    if (record[key] !== undefined) return record[key];
+    const actualKey = normalizedKeys.get(key.toLowerCase().replace(/[^a-z0-9]/g, ''));
+    return actualKey === undefined ? undefined : record[actualKey];
+  };
+  const text = (key: string, fallback = ''): string => {
+    const result = value(key);
+    return result === undefined || result === null || result === '' ? fallback : String(result);
+  };
+  const array = <T,>(key: string): T[] => {
+    const result = value(key);
+    return Array.isArray(result) ? result as T[] : [];
+  };
+
   return {
-    id: raw.id || `migrated-${Date.now()}-${idx}`,
-    dataAvaliacao: raw.dataAvaliacao || '',
-    dataFinalizacao: raw.dataFinalizacao || '',
-    cdd: raw.cdd || '',
-    osOrcamento: raw.osOrcamento || '',
-    rg: raw.rg || '',
-    marca: raw.marca || '',
-    modelo: raw.modelo || '',
-    parecerTecnico: raw.parecerTecnico || '',
-    statusChecklist: raw.statusChecklist || '',
-    osReprocesso: raw.osReprocesso || '',
-    statusOS: raw.statusOS || '',
-    pecasObservacao: raw.pecasObservacao || '',
-    referenciaAmbev: raw.referenciaAmbev || '',
-    pecasSelecionadas: Array.isArray(raw.pecasSelecionadas) ? raw.pecasSelecionadas : [],
-    resumoPecas: raw.resumoPecas || '',
-    observacoes: raw.observacoes || '',
-    situacaoAtual: raw.situacaoAtual || 'EM ABERTO',
-    anexos: Array.isArray(raw.anexos) ? raw.anexos : [],
-    tecnicoResponsavel: raw.tecnicoResponsavel || '',
-    checklistTecnico: Array.isArray(raw.checklistTecnico) ? raw.checklistTecnico : [],
-    temperaturaFinal: raw.temperaturaFinal || '',
-    historico: Array.isArray(raw.historico) ? raw.historico : [],
-    estoqueBaixado: Array.isArray(raw.estoqueBaixado) ? raw.estoqueBaixado : [],
-    stockOrigin: Boolean(raw.stockOrigin),
-    stockCondicao: raw.stockCondicao || '',
-    integratedSources: Array.isArray(raw.integratedSources)
-      ? raw.integratedSources.map((source, sourceIdx) => normalizeOrderRecord(source, sourceIdx))
+    id: text('id') || `migrated-${Date.now()}-${idx}`,
+    dataAvaliacao: text('dataAvaliacao'),
+    dataFinalizacao: text('dataFinalizacao'),
+    cdd: text('cdd'),
+    osOrcamento: text('osOrcamento'),
+    rg: text('rg'),
+    marca: text('marca'),
+    modelo: text('modelo'),
+    parecerTecnico: text('parecerTecnico'),
+    statusChecklist: text('statusChecklist'),
+    osReprocesso: text('osReprocesso'),
+    statusOS: text('statusOS'),
+    pecasObservacao: text('pecasObservacao'),
+    referenciaAmbev: text('referenciaAmbev'),
+    pecasSelecionadas: array<string>('pecasSelecionadas'),
+    resumoPecas: text('resumoPecas'),
+    observacoes: text('observacoes'),
+    situacaoAtual: text('situacaoAtual', 'EM ABERTO'),
+    anexos: array<NonNullable<ServiceOrder['anexos']>[number]>('anexos'),
+    tecnicoResponsavel: text('tecnicoResponsavel'),
+    checklistTecnico: array<string>('checklistTecnico'),
+    temperaturaFinal: text('temperaturaFinal'),
+    historico: array<NonNullable<ServiceOrder['historico']>[number]>('historico'),
+    estoqueBaixado: array<string>('estoqueBaixado'),
+    stockOrigin: Boolean(value('stockOrigin')),
+    stockCondicao: text('stockCondicao'),
+    integratedSources: Array.isArray(value('integratedSources'))
+      ? array<Record<string, unknown>>('integratedSources').map((source, sourceIdx) =>
+          normalizeOrderRecord(source, sourceIdx)
+        )
       : undefined,
   };
 }

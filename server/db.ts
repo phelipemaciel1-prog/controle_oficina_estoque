@@ -5,7 +5,7 @@ import { hashPassword } from './auth.ts';
 import { createSyncSnapshotBackup } from './backup.ts';
 import { ensureTecDirectories, writeSystemLog } from './paths.ts';
 
-export const APP_VERSION = '2.7.2';
+export const APP_VERSION = '2.7.3';
 export const CURRENT_SCHEMA_VERSION = 2;
 
 export interface LogSmartSeedRecord {
@@ -68,8 +68,8 @@ export const ALL_EQUIPMENT_COLUMNS = [
 
 let dbInstance: Database.Database | null = null;
 
-export function getDbPath(): string {
-  const paths = ensureTecDirectories();
+export function getDbPath(customRoot?: string): string {
+  const paths = ensureTecDirectories(customRoot);
   return path.join(paths.banco_de_dados, 'tec_estoque.db');
 }
 

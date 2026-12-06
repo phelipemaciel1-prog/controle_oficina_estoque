@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { getBackupDirectory, resolveBackupHistoryPath, setBackupDirectory } from './paths.ts';
+import {
+  copyTecDataDirectory,
+  getBackupDirectory,
+  renameFileWithoutOverwrite,
+  resolveBackupHistoryPath,
+  setBackupDirectory,
+} from './paths.ts';
 
 function withTemporaryDataRoot(run: (root: string) => void): void {
   const previous = process.env.TEC_DATA_DIR;
@@ -47,4 +53,75 @@ test('rejects backup locations inside source data folders and relative paths', (
     assert.throws(() => setBackupDirectory('relative-backups'));
     assert.throws(() => setBackupDirectory(path.parse(root).root));
   });
+});
+
+test('copies files and a database snapshot without modifying the source folder', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tec-data-migration-'));
+  const source = path.join(tempRoot, 'source');
+  const target = path.join(tempRoot, 'destination');
+  const photo = path.join(source, 'fotografias', 'equipamento.jpg');
+  const sourceDb = path.join(source, 'banco_de_dados', 'tec_estoque.db');
+  fs.mkdirSync(path.dirname(photo), { recursive: true });
+  fs.mkdirSync(path.dirname(sourceDb), { recursive: true });
+  fs.writeFileSync(photo, 'foto');
+  fs.writeFileSync(sourceDb, 'live database');
+  fs.writeFileSync(`${sourceDb}-wal`, 'wal sidecar');
+
+  try {
+    const migrated = await copyTecDataDirectory(source, target, async (destinationPath) => {
+      fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
+      fs.writeFileSync(destinationPath, 'consistent database snapshot');
+    });
+
+    assert.equal(migrated.root, target);
+    assert.equal(fs.readFileSync(path.join(target, 'fotografias', 'equipamento.jpg'), 'utf8'), 'foto');
+    assert.equal(
+      fs.readFileSync(path.join(target, 'banco_de_dados', 'tec_estoque.db'), 'utf8'),
+      'consistent database snapshot'
+    );
+    assert.equal(fs.existsSync(path.join(target, 'banco_de_dados', 'tec_estoque.db-wal')), false);
+    assert.equal(fs.readFileSync(photo, 'utf8'), 'foto');
+    assert.equal(fs.readFileSync(sourceDb, 'utf8'), 'live database');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('refuses to copy into a destination containing user data', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tec-data-migration-'));
+  const source = path.join(tempRoot, 'source');
+  const target = path.join(tempRoot, 'destination');
+  fs.mkdirSync(path.join(source, 'banco_de_dados'), { recursive: true });
+  fs.writeFileSync(path.join(source, 'banco_de_dados', 'tec_estoque.db'), 'database');
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, 'keep.txt'), 'do not overwrite');
+
+  try {
+    await assert.rejects(
+      copyTecDataDirectory(source, target, async () => {}),
+      /precisa estar vazia/
+    );
+    assert.equal(fs.readFileSync(path.join(target, 'keep.txt'), 'utf8'), 'do not overwrite');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('renames linked files without overwriting an existing attachment', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tec-attachment-rename-'));
+  const oldPath = path.join(tempRoot, 'old.pdf');
+  const newPath = path.join(tempRoot, 'new.pdf');
+  fs.writeFileSync(oldPath, 'original attachment');
+
+  try {
+    assert.equal(renameFileWithoutOverwrite(oldPath, newPath), true);
+    assert.equal(fs.readFileSync(newPath, 'utf8'), 'original attachment');
+    assert.equal(fs.existsSync(oldPath), false);
+    fs.writeFileSync(oldPath, 'second attachment');
+    assert.throws(() => renameFileWithoutOverwrite(oldPath, newPath), /Já existe/);
+    assert.equal(fs.readFileSync(oldPath, 'utf8'), 'second attachment');
+    assert.equal(fs.readFileSync(newPath, 'utf8'), 'original attachment');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });

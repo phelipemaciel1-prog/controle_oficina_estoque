@@ -221,16 +221,11 @@ export async function updateServerOsNumber(
   oldOs: string,
   newOs: string,
   rg: string
-): Promise<{ ok: boolean; renamedCount?: number }> {
-  try {
-    return await apiFetch('/api/oficina/order/update-os-number', {
-      method: 'POST',
-      body: JSON.stringify({ orderId, oldOs, newOs, rg }),
-    });
-  } catch (err) {
-    console.warn('Falha ao sincronizar renomeação de OS no servidor:', err);
-    return { ok: false };
-  }
+): Promise<{ ok: boolean; renamedCount?: number; errors?: string[] }> {
+  return apiFetch('/api/oficina/order/update-os-number', {
+    method: 'POST',
+    body: JSON.stringify({ orderId, oldOs, newOs, rg }),
+  });
 }
 
 export async function syncTechnicianParecerToServer(payload: {

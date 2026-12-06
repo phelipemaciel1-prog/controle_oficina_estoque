@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 
 export interface TecPaths {
@@ -81,6 +82,86 @@ export function ensureTecDirectories(customRoot?: string): TecPaths {
     }
   }
   return paths;
+}
+
+export async function copyTecDataDirectory(
+  sourceRoot: string,
+  newRoot: string,
+  copyDatabase: (destinationPath: string) => Promise<void>
+): Promise<TecPaths> {
+  if (!path.isAbsolute(newRoot)) {
+    throw new Error('Informe um caminho absoluto para a nova pasta de dados.');
+  }
+
+  const source = path.resolve(sourceRoot);
+  const target = path.resolve(newRoot);
+  if (path.dirname(target) === target) {
+    throw new Error('Escolha uma pasta específica, não a raiz de uma unidade.');
+  }
+  if (isWithinDirectory(source, target) || isWithinDirectory(target, source)) {
+    throw new Error('A nova pasta não pode ficar dentro da pasta atual nem conter a pasta atual.');
+  }
+  const appRoot = path.resolve(process.cwd());
+  if (isWithinDirectory(appRoot, target)) {
+    throw new Error('Escolha uma pasta fora dos arquivos do programa.');
+  }
+  if (fs.existsSync(target)) {
+    if (!fs.statSync(target).isDirectory()) {
+      throw new Error('O destino informado não é uma pasta.');
+    }
+    if (fs.readdirSync(target).length > 0) {
+      throw new Error('A nova pasta precisa estar vazia para evitar sobrescrever dados existentes.');
+    }
+  }
+
+  const sourcePaths = getTecPaths(source);
+  const databasePath = path.join(sourcePaths.banco_de_dados, 'tec_estoque.db');
+  if (!fs.existsSync(databasePath)) {
+    throw new Error('O banco de dados atual não foi encontrado; a pasta não foi alterada.');
+  }
+
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const staging = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.migration-${randomUUID()}`
+  );
+  const databaseRelativePath = path.relative(source, databasePath);
+  try {
+    fs.cpSync(source, staging, {
+      recursive: true,
+      filter: (sourcePath) => {
+        const relative = path.relative(source, sourcePath);
+        return ![
+          databaseRelativePath,
+          `${databaseRelativePath}-wal`,
+          `${databaseRelativePath}-shm`,
+          `${databaseRelativePath}-journal`,
+        ].includes(relative);
+      },
+    });
+
+    const stagedDatabasePath = path.join(
+      getTecPaths(staging).banco_de_dados,
+      'tec_estoque.db'
+    );
+    await copyDatabase(stagedDatabasePath);
+    if (!fs.existsSync(stagedDatabasePath) || fs.statSync(stagedDatabasePath).size === 0) {
+      throw new Error('A cópia do banco de dados não foi validada.');
+    }
+
+    if (fs.existsSync(target)) {
+      if (fs.readdirSync(target).length > 0) {
+        throw new Error('O destino recebeu arquivos durante a cópia; nenhum dado foi substituído.');
+      }
+      fs.rmdirSync(target);
+    }
+    fs.renameSync(staging, target);
+  } catch (error) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
+
+  return getTecPaths(target);
 }
 
 function isWithinDirectory(baseDir: string, candidate: string): boolean {
@@ -173,6 +254,20 @@ export function resolveSafeSubpath(baseDir: string, relativePath: string): strin
     throw new Error('Caminho de arquivo inválido.');
   }
   return resolved;
+}
+
+export function renameFileWithoutOverwrite(oldPath: string, newPath: string): boolean {
+  const source = path.resolve(oldPath);
+  const target = path.resolve(newPath);
+  if (source === target) return false;
+  if (!fs.existsSync(source)) {
+    throw new Error(`Arquivo vinculado não encontrado: ${path.basename(source)}.`);
+  }
+  if (fs.existsSync(target)) {
+    throw new Error(`Já existe um arquivo chamado ${path.basename(target)}.`);
+  }
+  fs.renameSync(source, target);
+  return true;
 }
 
 export function writeSystemLog(level: 'INFO' | 'WARN' | 'ERROR', message: string, context?: unknown): void {

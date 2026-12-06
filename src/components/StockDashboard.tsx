@@ -46,6 +46,7 @@ import {
 } from '../types';
 import type { ServiceOrder } from '../oficina/types';
 import { isWorkshopOrderOpen, normalizeOrderRgForLookup } from '../oficina/utils/orderIntegration';
+import { normalizeOrderRecord } from '../oficina/utils/storageMigration';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { BatchFiscalModal } from './BatchFiscalModal';
 import { ColumnConfiguratorModal } from './ColumnConfiguratorModal';
@@ -212,7 +213,10 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
           throw new Error('Resposta da Oficina inválida.');
         }
         if (cancelled) return;
-        const openRgs = state.orders
+        const normalizedOrders = state.orders.map((order, index) =>
+          normalizeOrderRecord(order, index)
+        );
+        const openRgs = normalizedOrders
           .filter(isWorkshopOrderOpen)
           .map((order) => normalizeOrderRgForLookup(order.rg))
           .filter(Boolean);

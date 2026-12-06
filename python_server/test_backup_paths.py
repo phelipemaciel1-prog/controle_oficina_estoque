@@ -6,8 +6,13 @@ import unittest
 from pathlib import Path
 import zipfile
 
-from database import create_full_backup, get_db_path, restore_full_backup
-from paths import ensure_tec_directories, get_backup_directory, set_backup_directory
+from database import copy_tec_data_directory, create_full_backup, get_db_path, restore_full_backup
+from paths import (
+    ensure_tec_directories,
+    get_backup_directory,
+    rename_file_without_overwrite,
+    set_backup_directory,
+)
 
 
 class BackupDirectoryTests(unittest.TestCase):
@@ -120,6 +125,60 @@ class BackupDirectoryTests(unittest.TestCase):
             ("os-1", "EQUIP"),
         )
         check_conn.close()
+
+    def test_data_directory_copy_preserves_database_and_files(self):
+        paths = ensure_tec_directories()
+        source_db = get_db_path()
+        conn = sqlite3.connect(str(source_db))
+        conn.execute("CREATE TABLE migration_check (value TEXT)")
+        conn.execute("INSERT INTO migration_check VALUES ('preserved')")
+        conn.commit()
+        conn.close()
+        photo = Path(paths["fotografias"]) / "equipment.jpg"
+        photo.write_bytes(b"photo data")
+        attachment = Path(paths["oficina_anexos"]) / "os-12" / "invoice.pdf"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"workshop attachment")
+        target = Path(self.temp_dir.name) / "new-data"
+
+        migrated_paths = copy_tec_data_directory(str(target))
+
+        self.assertEqual(Path(migrated_paths["root"]), target.resolve())
+        self.assertEqual(photo.read_bytes(), b"photo data")
+        self.assertEqual(attachment.read_bytes(), b"workshop attachment")
+        self.assertEqual((target / "fotografias" / photo.name).read_bytes(), b"photo data")
+        self.assertEqual(
+            (target / "oficina_anexos" / "os-12" / "invoice.pdf").read_bytes(),
+            b"workshop attachment",
+        )
+        copied_conn = sqlite3.connect(str(target / "banco_de_dados" / "tec_estoque.db"))
+        row = copied_conn.execute("SELECT value FROM migration_check").fetchone()
+        copied_conn.close()
+        self.assertEqual(row[0], "preserved")
+
+    def test_data_directory_copy_refuses_nonempty_target_without_overwriting(self):
+        target = Path(self.temp_dir.name) / "existing-data"
+        target.mkdir()
+        protected = target / "keep.txt"
+        protected.write_text("keep", encoding="utf-8")
+
+        with self.assertRaisesRegex(ValueError, "precisa estar vazia"):
+            copy_tec_data_directory(str(target))
+        self.assertEqual(protected.read_text(encoding="utf-8"), "keep")
+
+    def test_attachment_rename_does_not_overwrite_existing_files(self):
+        old_path = Path(self.temp_dir.name) / "old.pdf"
+        new_path = Path(self.temp_dir.name) / "new.pdf"
+        old_path.write_bytes(b"original")
+
+        self.assertTrue(rename_file_without_overwrite(old_path, new_path))
+        self.assertEqual(new_path.read_bytes(), b"original")
+        self.assertFalse(old_path.exists())
+        old_path.write_bytes(b"second")
+        with self.assertRaisesRegex(FileExistsError, "Já existe"):
+            rename_file_without_overwrite(old_path, new_path)
+        self.assertEqual(old_path.read_bytes(), b"second")
+        self.assertEqual(new_path.read_bytes(), b"original")
 
 
 if __name__ == "__main__":

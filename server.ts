@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -38,13 +39,16 @@ import {
   DEFAULT_USER_COLUMNS,
   getDb,
   recordAuditLog,
+  reopenDb,
   syncEquipmentCatalogs,
 } from './server/db.ts';
 import { ensureLocalHttpsCertificate, getLanIpv4Addresses } from './server/httpsCert.ts';
 import {
   ensureTecDirectories,
+  copyTecDataDirectory,
   getBackupDirectory,
   getTecPaths,
+  renameFileWithoutOverwrite,
   resolveBackupHistoryPath,
   resolveSafeSubpath,
   setBackupDirectory,
@@ -2817,16 +2821,38 @@ app.put('/api/system/port', authenticateMiddleware, requirePermission('manage_se
   res.json({ ok: true, configuredPort: portNum });
 });
 
-app.put('/api/system/paths', authenticateMiddleware, requireAdmin, (req, res) => {
+app.put('/api/system/paths', authenticateMiddleware, requireAdmin, async (req, res) => {
   const { root } = req.body as { root?: string };
   if (!root?.trim()) {
     res.status(400).json({ error: 'Informe um diretório raiz válido.' });
     return;
   }
+  const currentRoot = getTecPaths().root;
   const resolved = path.resolve(root.trim());
-  ensureTecDirectories(resolved);
-  fs.writeFileSync(path.resolve(process.cwd(), 'tec_paths.json'), JSON.stringify({ root: resolved }, null, 2), 'utf8');
-  res.json({ ok: true, paths: getTecPaths(resolved) });
+  if (process.env.TEC_DATA_DIR?.trim() && resolved !== path.resolve(currentRoot)) {
+    res.status(400).json({
+      error: 'A pasta de dados está definida pela variável TEC_DATA_DIR e não pode ser alterada por esta tela.',
+    });
+    return;
+  }
+  try {
+    const paths = await copyTecDataDirectory(currentRoot, root.trim(), async (destinationPath) => {
+      await getDb().backup(destinationPath);
+    });
+    const markerPath = path.resolve(process.cwd(), 'tec_paths.json');
+    const temporaryMarker = `${markerPath}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporaryMarker, JSON.stringify({ root: paths.root }, null, 2), 'utf8');
+      fs.renameSync(temporaryMarker, markerPath);
+    } finally {
+      if (fs.existsSync(temporaryMarker)) fs.unlinkSync(temporaryMarker);
+    }
+    reopenDb();
+    res.json({ ok: true, paths });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Falha inesperada ao copiar a pasta de dados.';
+    res.status(400).json({ error: `Não foi possível copiar os dados para a nova pasta: ${message}` });
+  }
 });
 
 // Free External Internet Access (Cloudflare Tunnel)
@@ -3889,19 +3915,21 @@ app.post(
       .all(cleanOrderId) as Array<{ id: number; slot: string; file_name: string; rel_path: string; mime_type: string }>;
 
     let renamedCount = 0;
+    const renameErrors: string[] = [];
     for (const att of attRows) {
+      let movedFile = false;
+      let oldAbs = '';
+      let newAbs = '';
       try {
         const ext = path.extname(att.file_name) || '.jpg';
         const safeOs = cleanNewOs.replace(/[^a-zA-Z0-9_-]/g, '') || 'OS';
         const newFileName = `${safeOs}_${att.slot}${ext}`;
         const newRelPath = `${sanitizeOficinaPart(cleanOrderId)}_${sanitizeOficinaPart(att.slot)}_${newFileName}`;
 
-        const oldAbs = resolveSafeSubpath(paths.oficina_anexos, att.rel_path);
-        const newAbs = resolveSafeSubpath(paths.oficina_anexos, newRelPath);
+        oldAbs = resolveSafeSubpath(paths.oficina_anexos, att.rel_path);
+        newAbs = resolveSafeSubpath(paths.oficina_anexos, newRelPath);
 
-        if (fs.existsSync(oldAbs)) {
-          fs.renameSync(oldAbs, newAbs);
-        }
+        movedFile = renameFileWithoutOverwrite(oldAbs, newAbs);
 
         db.prepare('UPDATE oficina_attachments SET file_name = ?, rel_path = ? WHERE id = ?').run(
           newFileName,
@@ -3910,7 +3938,17 @@ app.post(
         );
         renamedCount++;
       } catch (err) {
-        console.warn('Erro ao renomear anexo físico:', err);
+        if (movedFile && oldAbs && newAbs) {
+          try {
+            renameFileWithoutOverwrite(newAbs, oldAbs);
+          } catch (rollbackError) {
+            renameErrors.push(
+              `${att.file_name}: ${String(err)}; também não foi possível restaurar o nome anterior: ${String(rollbackError)}`
+            );
+            continue;
+          }
+        }
+        renameErrors.push(`${att.file_name}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
 
@@ -3944,13 +3982,13 @@ app.post(
       action: 'ALTERACAO_NUMERO_OS',
       entityRg: cleanRg || undefined,
       entityId: cleanOrderId,
-      summary: `Número da OS alterado de "${cleanOldOs || '-'}" para "${cleanNewOs}" (${renamedCount} anexo(s) renomeados)`,
+      summary:       `Número da OS alterado de "${cleanOldOs || '-'}" para "${cleanNewOs}" (${renamedCount} anexo(s) renomeados; ${renameErrors.length} falha(s))`,
       userId: req.user!.id,
       userName: req.user!.full_name,
     });
 
     broadcastSync('oficina', 'update', cleanOrderId, req.user!.full_name);
-    res.json({ ok: true, orderId: cleanOrderId, newOs: cleanNewOs, renamedCount });
+    res.json({ ok: renameErrors.length === 0, orderId: cleanOrderId, newOs: cleanNewOs, renamedCount, errors: renameErrors });
   }
 );
 

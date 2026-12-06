@@ -440,6 +440,35 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     };
   };
 
+  const synchronizeRenamedOrderAttachments = async (
+    orderId: string,
+    oldOs: string,
+    newOs: string,
+    rg: string
+  ) => {
+    const results = await Promise.allSettled([
+      renameOrderAttachmentsLocally(orderId, oldOs, newOs, rg),
+      updateServerOsNumber(orderId, oldOs, newOs, rg),
+    ] as const);
+    const errors: string[] = [];
+    if (results[0].status === 'rejected') {
+      errors.push(results[0].reason instanceof Error ? results[0].reason.message : 'Falha ao renomear anexos locais.');
+    }
+    if (results[1].status === 'rejected') {
+      errors.push(results[1].reason instanceof Error ? results[1].reason.message : 'Falha ao renomear anexos no servidor.');
+    } else {
+      const serverResult = results[1].value;
+      if (serverResult.ok === false) {
+        errors.push(...(serverResult.errors || ['O servidor não confirmou a renomeação dos anexos.']));
+      } else if (serverResult.errors?.length) {
+        errors.push(...serverResult.errors);
+      }
+    }
+    if (errors.length > 0) {
+      setToastMsg(`OS salva, mas houve problema ao renomear anexo(s): ${errors.join(' ')}`);
+    }
+  };
+
   const handleSaveOrder = (order: ServiceOrder) => {
     const exists = orders.some((o) => o.id === order.id);
     if (exists && !canEditOs) return;
@@ -461,8 +490,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     const extraHistory: ServiceOrder['historico'] = [];
 
     if (newOs && newOs !== oldOs && (existing || (order.anexos && order.anexos.length > 0))) {
-      void renameOrderAttachmentsLocally(order.id, oldOs, newOs, order.rg);
-      void updateServerOsNumber(order.id, oldOs, newOs, order.rg);
+      void synchronizeRenamedOrderAttachments(order.id, oldOs, newOs, order.rg);
       finalOrder = {
         ...finalOrder,
         anexos: (finalOrder.anexos || []).map((a) => ({
@@ -470,6 +498,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
           fileName: buildAttachmentFileName(finalOrder, a.slot, a.fileName),
         })),
       };
+
       extraHistory.push({
         at: stamp,
         action: `OS Orçamento alterada por ${user.full_name}`,
@@ -638,8 +667,12 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     const oldOs = (existingOrder?.osOrcamento || '').trim();
     const osRenamed = field === 'osOrcamento' && value.trim() && value.trim() !== oldOs;
     if (osRenamed) {
-      void renameOrderAttachmentsLocally(orderId, oldOs, value.trim(), existingOrder?.rg || '');
-      void updateServerOsNumber(orderId, oldOs, value.trim(), existingOrder?.rg || '');
+      void synchronizeRenamedOrderAttachments(
+        orderId,
+        oldOs,
+        value.trim(),
+        existingOrder?.rg || ''
+      );
     }
     if (field === 'parecerTecnico' || field === 'situacaoAtual') {
       void syncTechnicianParecerToServer({

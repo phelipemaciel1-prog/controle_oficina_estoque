@@ -57,6 +57,7 @@ export interface DirectoryHandleLike {
   queryPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
   requestPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
   getFileHandle: (name: string, options?: { create?: boolean }) => Promise<FileHandleLike>;
+  removeEntry?: (name: string) => Promise<void>;
   values?: () => AsyncIterable<FileSystemHandleEntryLike>;
 }
 
@@ -250,6 +251,12 @@ export async function renameOrderAttachmentsLocally(
   const db = await openDB();
   const safeOs = (newOs || rg || 'SEM_OS').replace(/[^a-zA-Z0-9_-]/g, '') || 'SEM_OS';
   const changed: Array<{ slot: AttachmentSlotKey; oldName: string; newName: string }> = [];
+  const renamedRecords: Array<{
+    slot: AttachmentSlotKey;
+    oldName: string;
+    newName: string;
+    blob: Blob;
+  }> = [];
 
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_ATTACHMENTS, 'readwrite');
@@ -266,6 +273,7 @@ export async function renameOrderAttachmentsLocally(
         const newName = `${safeOs}_${rec.slot}.${ext}`;
         if (rec.fileName !== newName) {
           changed.push({ slot: rec.slot, oldName: rec.fileName, newName });
+          renamedRecords.push({ slot: rec.slot, oldName: rec.fileName, newName, blob: rec.blob });
           rec.fileName = newName;
           cursor.update(rec);
         }
@@ -276,7 +284,61 @@ export async function renameOrderAttachmentsLocally(
     tx.onerror = () => reject(tx.error);
   });
 
+  const handle = await getLinkedLocalFolder();
+  if (handle && renamedRecords.length > 0) {
+    const granted = await ensureFolderPermission(handle, 'readwrite');
+    if (!granted) {
+      throw new Error('Permissão negada para renomear os anexos na pasta vinculada.');
+    }
+    if (!handle.removeEntry) {
+      throw new Error('O navegador não permite renomear arquivos na pasta vinculada.');
+    }
+    for (const record of renamedRecords) {
+      await renameLinkedFolderFile(handle, record.oldName, record.newName, record.blob);
+    }
+  }
+
   return changed;
+}
+
+async function renameLinkedFolderFile(
+  handle: DirectoryHandleLike,
+  oldName: string,
+  newName: string,
+  blob: Blob
+): Promise<void> {
+  let targetExists = false;
+  try {
+    const target = await handle.getFileHandle(newName);
+    const existing = await target.getFile();
+    if (existing.size !== blob.size) {
+      throw new Error(`Já existe um arquivo diferente chamado "${newName}" na pasta vinculada.`);
+    }
+    const [existingBytes, sourceBytes] = await Promise.all([existing.arrayBuffer(), blob.arrayBuffer()]);
+    const existingView = new Uint8Array(existingBytes);
+    const sourceView = new Uint8Array(sourceBytes);
+    if (existingView.some((byte, index) => byte !== sourceView[index])) {
+      throw new Error(`Já existe um arquivo diferente chamado "${newName}" na pasta vinculada.`);
+    }
+    targetExists = true;
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== 'NotFoundError') throw error;
+  }
+
+  if (!targetExists) {
+    const target = await handle.getFileHandle(newName, { create: true });
+    const writable = await target.createWritable();
+    await writable.write(blob);
+    await writable.close();
+  }
+
+  if (oldName !== newName) {
+    try {
+      await handle.removeEntry?.(oldName);
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'NotFoundError') throw error;
+    }
+  }
 }
 
 export async function saveAttachmentFile(

@@ -1,4 +1,4 @@
-import { isOrderCompleted, type ServiceOrder } from '../types';
+import type { ServiceOrder } from '../types';
 
 export interface OrderMergeConflict {
   field: keyof ServiceOrder;
@@ -57,12 +57,7 @@ export function isWorkshopOrderOpen(order: ServiceOrder): boolean {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase();
-  const explicitlyInProgress =
-    /\b(EXECUCAO|ANDAMENTO|REPARO|MANUTENCAO|TESTE|HIGIENIZACAO|PINTURA|AGUARDANDO|ABERTO|ANALISE|REPROCESSO|ORCAMENTO|CHECKLIST|RETORNO|PECAS)\b/.test(
-      lifecycle
-    );
-
-  return explicitlyInProgress || !isOrderCompleted(order);
+  return !/\bCONCLUID[OA]\b/.test(lifecycle);
 }
 
 export function findOrderBudgetDuplicates(

@@ -42,6 +42,7 @@ from database import (
     DEFAULT_USER_COLUMNS,
     create_full_backup,
     create_sync_snapshot_backup,
+    copy_tec_data_directory,
     get_connection,
     get_db_path,
     init_db,
@@ -57,7 +58,9 @@ from paths import (
     get_backup_directory,
     get_bundled_resource_dir,
     get_tec_paths,
+    rename_file_without_overwrite,
     resolve_safe_subpath,
+    save_configured_root,
     set_backup_directory,
 )
 
@@ -2177,8 +2180,16 @@ def update_paths(payload: Dict[str, Any], _user: Dict[str, Any] = Depends(requir
     root = str(payload.get("root", "")).strip()
     if not root:
         raise HTTPException(status_code=400, detail="Caminho inválido.")
-    paths = ensure_tec_directories(root)
-    (get_app_base_dir() / "tec_paths.json").write_text(json.dumps({"root": paths["root"]}, indent=2), encoding="utf-8")
+    if os.environ.get("TEC_DATA_DIR", "").strip() and Path(root).resolve() != Path(get_tec_paths()["root"]).resolve():
+        raise HTTPException(
+            status_code=400,
+            detail="A pasta de dados está definida pela variável TEC_DATA_DIR e não pode ser alterada por esta tela.",
+        )
+    try:
+        paths = copy_tec_data_directory(root)
+        save_configured_root(paths["root"])
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=400, detail=f"Não foi possível copiar os dados para a nova pasta: {exc}") from exc
     return {"ok": True, "paths": paths}
 
 
@@ -3172,23 +3183,32 @@ async def update_oficina_order_os_number(
     ).fetchall()
 
     renamed_count = 0
+    rename_errors: List[str] = []
     safe_os = re.sub(r"[^a-zA-Z0-9_-]", "", clean_new_os) or "OS"
     for r in rows:
+        moved_file = False
         try:
             ext = Path(r["file_name"]).suffix or ".jpg"
             new_file_name = f"{safe_os}_{r['slot']}{ext}"
             new_rel_path = f"{_sanitize_oficina_part(clean_order_id)}_{_sanitize_oficina_part(r['slot'])}_{new_file_name}"
             old_abs = _resolve_oficina_file(r["rel_path"])
             new_abs = _resolve_oficina_file(new_rel_path)
-            if old_abs.exists():
-                old_abs.rename(new_abs)
+            moved_file = rename_file_without_overwrite(old_abs, new_abs)
             conn.execute(
                 "UPDATE oficina_attachments SET file_name = ?, rel_path = ? WHERE id = ?",
                 (new_file_name, new_rel_path, r["id"]),
             )
             renamed_count += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            if moved_file:
+                try:
+                    rename_file_without_overwrite(new_abs, old_abs)
+                except OSError as rollback_error:
+                    rename_errors.append(
+                        f"{r['file_name']}: {exc}; também não foi possível restaurar o nome anterior: {rollback_error}"
+                    )
+                    continue
+            rename_errors.append(f"{r['file_name']}: {exc}")
 
     if clean_rg:
         eq = conn.execute("SELECT id, rg, os FROM equipments WHERE rg = ? AND is_active = 1", (clean_rg,)).fetchone()
@@ -3212,7 +3232,7 @@ async def update_oficina_order_os_number(
         conn,
         "OFICINA",
         "ALTERACAO_NUMERO_OS",
-        f'Número da OS alterado de "{clean_old_os or "-"}" para "{clean_new_os}" ({renamed_count} anexo(s) renomeados)',
+        f'Número da OS alterado de "{clean_old_os or "-"}" para "{clean_new_os}" ({renamed_count} anexo(s) renomeados; {len(rename_errors)} falha(s))',
         user["full_name"],
         entity_rg=clean_rg or None,
         entity_id=clean_order_id,
@@ -3221,7 +3241,13 @@ async def update_oficina_order_os_number(
     conn.commit()
     conn.close()
     await ws_manager.broadcast("oficina", "update", clean_order_id, user["full_name"])
-    return {"ok": True, "orderId": clean_order_id, "newOs": clean_new_os, "renamedCount": renamed_count}
+    return {
+        "ok": not rename_errors,
+        "orderId": clean_order_id,
+        "newOs": clean_new_os,
+        "renamedCount": renamed_count,
+        "errors": rename_errors,
+    }
 
 
 @app.post("/api/oficina/sync-technician-parecer")

@@ -63,6 +63,9 @@ test('matches stock and workshop RGs when formatting separators differ', () => {
 test('keeps an explicit in-progress workshop status visible despite a stale completed field', () => {
   assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUIDO', statusOS: 'EM EXECUÇÃO / REPARO' })), true);
   assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUIDO', statusOS: 'ENCERRADA' })), false);
+  assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'OK', statusOS: 'AGUARDANDO PEÇAS' })), true);
+  assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'PRONTO PARA RETIRADA', statusOS: 'OK' })), true);
+  assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUÍDA' })), false);
 });
 
 test('previews conflicts and preserves the full source record while filling empty fields', () => {

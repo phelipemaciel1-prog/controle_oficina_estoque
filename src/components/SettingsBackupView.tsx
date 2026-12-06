@@ -263,7 +263,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   const [tunnelFixedUrlInput, setTunnelFixedUrlInput] = useState('');
 
   // System Updates (Admin only)
-  const [currentVersion, setCurrentVersion] = useState('2.7.2');
+  const [currentVersion, setCurrentVersion] = useState('2.7.3');
   const [dataDirectory, setDataDirectory] = useState('C:\\TEC_Dados');
   const [updatesHistory, setUpdatesHistory] = useState<SystemUpdateEntry[]>([]);
   const [updateFile, setUpdateFile] = useState<File | null>(null);
@@ -359,7 +359,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
           dataDirectory: string;
           updates: SystemUpdateEntry[];
         }>('/api/system/updates');
-        setCurrentVersion(updRes.currentVersion || '2.7.2');
+        setCurrentVersion(updRes.currentVersion || '2.7.3');
         setDataDirectory(updRes.dataDirectory || 'C:\\TEC_Dados');
         setUpdatesHistory(updRes.updates || []);
       } catch {
@@ -654,7 +654,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
     setErrorMsg('');
     try {
       await apiFetch('/api/system/paths', { method: 'PUT', body: JSON.stringify({ root: customRootPath }) });
-      setSaveFeedback('Diretório base de dados atualizado com sucesso.');
+      setSaveFeedback('Dados copiados para a nova pasta com sucesso. A pasta anterior foi preservada.');
       await loadAuxData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erro ao atualizar diretório.');
