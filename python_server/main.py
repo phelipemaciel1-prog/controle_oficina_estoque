@@ -2504,7 +2504,7 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
         raise HTTPException(status_code=400, detail="Formato inválido. Envie o arquivo .zip ou .exe.")
     if len(raw) < 1024:
         raise HTTPException(status_code=400, detail="Arquivo corrompido ou vazio.")
-    pkg_version = f"{_get_current_version()}+upd"
+    pkg_version = ""
     if ext == ".zip":
         if not raw.startswith(b"PK"):
             raise HTTPException(status_code=400, detail="Assinatura ZIP inválida.")
@@ -2530,6 +2530,11 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
     else:
         if not raw.startswith(b"MZ"):
             raise HTTPException(status_code=400, detail="Executável Windows (.exe) inválido.")
+        if "setup" not in fname.lower():
+            raise HTTPException(
+                status_code=400,
+                detail="Para confirmar a versão instalada, envie o pacote ControleEstoqueTEC-Windows-x64.zip ou o instalador Setup versionado da Release.",
+            )
 
     conn = get_connection()
     backup_name = ""
@@ -2556,16 +2561,16 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             infolist = [m for m in zf.infolist() if not m.is_dir()]
             names = [m.filename.replace("\\", "/").lstrip("/") for m in infolist]
-            # Se for o zip externo do GitHub Actions contendo ControleEstoqueTEC-Windows-x64.zip ou Setup.exe
+            # Prefer the portable package when the outer GitHub artifact contains both it and Setup.exe.
             nested_bundle = next((m for m in infolist if m.filename.lower().endswith("controleestoquetec-windows-x64.zip")), None)
             nested_setup = next((m for m in infolist if "setup" in Path(m.filename).name.lower() and m.filename.lower().endswith(".exe")), None)
+            if nested_bundle is not None:
+                _extract_bundle_zip(zf.read(nested_bundle.filename))
+                return
             if nested_setup is not None:
                 setup_target = staged_app / Path(nested_setup.filename).name
                 setup_target.write_bytes(zf.read(nested_setup.filename))
                 setup_exe_path = setup_target
-                return
-            if nested_bundle is not None:
-                _extract_bundle_zip(zf.read(nested_bundle.filename))
                 return
 
             first_segs = [n.split("/")[0] for n in names if "/" in n]
@@ -2575,7 +2580,13 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
                 clean_name = member.filename.replace("\\", "/").lstrip("/")
                 if common_prefix and clean_name.startswith(common_prefix):
                     clean_name = clean_name[len(common_prefix):]
-                if not clean_name or clean_name.startswith("TEC/") or "tec_estoque.db" in clean_name:
+                path_parts = [part.lower() for part in clean_name.split("/") if part]
+                if (
+                    not clean_name
+                    or any(part in {"tec", "tec_dados", "node_modules"} for part in path_parts)
+                    or Path(clean_name).suffix.lower() == ".db"
+                    or Path(clean_name).name.lower() == ".env"
+                ):
                     continue
                 if clean_name == "manifest.json":
                     try:
@@ -2604,13 +2615,106 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
         elif "setup" in fname.lower():
             setup_exe_path = staged_app / fname
             setup_exe_path.write_bytes(raw)
+            version_match = re.search(r"setup[^0-9]*v?(\d+(?:\.\d+){1,3})", fname, re.IGNORECASE)
+            if version_match:
+                pkg_version = version_match.group(1)
         else:
-            (staged_app / "ControleEstoqueTEC.exe").write_bytes(raw)
+            raise HTTPException(
+                status_code=400,
+                detail="Envie o pacote Windows ControleEstoqueTEC-Windows-x64.zip ou o instalador Setup versionado da Release.",
+            )
+
+        if setup_exe_path is not None:
+            if not setup_exe_path.is_file() or setup_exe_path.read_bytes()[:2] != b"MZ":
+                raise HTTPException(status_code=400, detail="O instalador do ZIP não é um executável Windows válido.")
+            if not pkg_version:
+                version_match = re.search(
+                    r"setup[^0-9]*v?(\d+(?:\.\d+){1,3})",
+                    setup_exe_path.name,
+                    re.IGNORECASE,
+                )
+                if version_match:
+                    pkg_version = version_match.group(1)
+        else:
+            bundled_exe = staged_app / "ControleEstoqueTEC.exe"
+            if not bundled_exe.is_file() or bundled_exe.read_bytes()[:2] != b"MZ":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Este ZIP não contém o programa Windows atualizável. Baixe ControleEstoqueTEC-Windows-x64.zip em Releases; o ZIP de código-fonte do GitHub não instala o sistema.",
+                )
+
+        if not pkg_version:
+            raise HTTPException(
+                status_code=400,
+                detail="Não foi possível identificar a versão deste pacote. Envie o ZIP da Release com manifest.json ou o Setup com versão no nome.",
+            )
 
         app_dir = str(get_app_base_dir())
         swap_bat = stage_dir / "aplicar_atualizacao_e_reiniciar.bat"
+        apply_script = stage_dir / "aplicar_arquivos_atualizacao.ps1"
         pid = os.getpid()
         update_log = str(Path(paths["logs"]) / "update_swap.log")
+        apply_script.write_text(
+            r"""param(
+  [Parameter(Mandatory=$true)][string]$SourceDir,
+  [Parameter(Mandatory=$true)][string]$DestinationDir,
+  [Parameter(Mandatory=$true)][string]$LogPath
+)
+$ErrorActionPreference = 'Stop'
+function Write-UpdateLog([string]$Message) {
+  Add-Content -LiteralPath $LogPath -Value "[$(Get-Date -Format o)] $Message"
+}
+function Copy-UpdateFiles {
+  $root = $SourceDir.TrimEnd('\')
+  $files = @(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object {
+    $relative = $_.FullName.Substring($root.Length).TrimStart('\')
+    $parts = $relative -split '[\\/]'
+    -not ($parts | Where-Object { $_ -in @('TEC', 'TEC_Dados', 'node_modules') }) -and
+      $_.Extension -ine '.db' -and $_.Name -ine '.env'
+  } | Sort-Object { if ($_.Name -ieq 'ControleEstoqueTEC.exe') { 1 } else { 0 } })
+  foreach ($file in $files) {
+    $relative = $file.FullName.Substring($root.Length).TrimStart('\')
+    $target = Join-Path $DestinationDir $relative
+    $targetDir = Split-Path -Parent $target
+    New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+    $temporary = "$target.update-tmp"
+    Copy-Item -LiteralPath $file.FullName -Destination $temporary -Force
+    if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne
+        (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash) {
+      throw "Falha na verificação do arquivo $relative."
+    }
+    Move-Item -LiteralPath $temporary -Destination $target -Force
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne
+        (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) {
+      throw "Falha ao confirmar o arquivo instalado $relative."
+    }
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $DestinationDir 'ControleEstoqueTEC.exe'))) {
+    throw 'O executável não foi encontrado após a cópia.'
+  }
+}
+try {
+  Copy-UpdateFiles
+  Write-UpdateLog 'Arquivos copiados e verificados.'
+  exit 0
+} catch {
+  Write-UpdateLog "Falha ao copiar arquivos: $_"
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+  if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    try {
+      $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -SourceDir "{1}" -DestinationDir "{2}" -LogPath "{3}"' -f $PSCommandPath, $SourceDir, $DestinationDir, $LogPath
+      $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList $arguments
+      exit $process.ExitCode
+    } catch {
+      Write-UpdateLog "Elevação cancelada ou falhou: $_"
+    }
+  }
+  exit 1
+}
+""",
+            encoding="utf-8",
+        )
         bat_header = (
             f'@echo off\r\n'
             f'cd /d "{stage_dir}"\r\n'
@@ -2646,9 +2750,14 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
                 f'taskkill /F /IM ControleEstoqueTEC.exe >> "%UPDATE_LOG%" 2>&1\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
                 f'start /wait "" "{setup_exe_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART >> "%UPDATE_LOG%" 2>&1\r\n'
+                f'if errorlevel 1 goto update_failed\r\n'
                 f'{shortcut_cmd}'
                 f'{restart_cmd}'
                 f'echo [%DATE% %TIME%] Atualizacao concluida >> "%UPDATE_LOG%"\r\n'
+                f'exit /b 0\r\n'
+                f':update_failed\r\n'
+                f'echo [%DATE% %TIME%] Instalador falhou (errorlevel %ERRORLEVEL%). Nao reiniciando a versao antiga. >> "%UPDATE_LOG%"\r\n'
+                f'exit /b 1\r\n'
             )
         else:
             bat_content = (
@@ -2658,16 +2767,15 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
                 f'taskkill /F /PID {pid} >> "%UPDATE_LOG%" 2>&1\r\n'
                 f'taskkill /F /IM ControleEstoqueTEC.exe >> "%UPDATE_LOG%" 2>&1\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
-                f'echo TEST > "{app_dir}\\.__write_test.tmp" 2>> "%UPDATE_LOG%"\r\n'
-                f'if exist "{app_dir}\\.__write_test.tmp" (\r\n'
-                f'  del "{app_dir}\\.__write_test.tmp" >nul 2>&1\r\n'
-                f'  xcopy /E /I /Y "{staged_app}\\*" "{app_dir}\\" >> "%UPDATE_LOG%" 2>&1\r\n'
-                f') else (\r\n'
-                f'  powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -Wait -ArgumentList \'/c xcopy /E /I /Y \"\"{staged_app}\\*\"\" \"\"{app_dir}\\\\\"\"\'" >> "%UPDATE_LOG%" 2>&1\r\n'
-                f')\r\n'
+                f'powershell -NoProfile -ExecutionPolicy Bypass -File "{apply_script}" -SourceDir "{staged_app}" -DestinationDir "{app_dir}" -LogPath "%UPDATE_LOG%"\r\n'
+                f'if errorlevel 1 goto update_failed\r\n'
                 f'{shortcut_cmd}'
                 f'{restart_cmd}'
                 f'echo [%DATE% %TIME%] Atualizacao concluida >> "%UPDATE_LOG%"\r\n'
+                f'exit /b 0\r\n'
+                f':update_failed\r\n'
+                f'echo [%DATE% %TIME%] Aplicacao falhou. Nao reiniciando a versao antiga. >> "%UPDATE_LOG%"\r\n'
+                f'exit /b 1\r\n'
             )
         swap_bat.write_text(bat_content, encoding="utf-8")
 
@@ -2699,7 +2807,12 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
                 now,
             ),
         )
-        record_audit_log(conn, "SISTEMA", "ATUALIZACAO_SISTEMA", f'Atualização "{fname}" validada e aplicada', user["full_name"], entity_id=cur.lastrowid, user_id=user["id"])
+        audit_detail = (
+            f'Atualização "{fname}" validada; substituição e reinício iniciados'
+            if os.name == "nt"
+            else f'Atualização "{fname}" validada e aplicada'
+        )
+        record_audit_log(conn, "SISTEMA", "ATUALIZACAO_SISTEMA", audit_detail, user["full_name"], entity_id=cur.lastrowid, user_id=user["id"])
         conn.commit()
         uid = cur.lastrowid
         conn.close()
@@ -2726,6 +2839,7 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
             "message": "Backup de segurança criado e atualização iniciada automaticamente. Aguarde ~5 segundos enquanto o servidor reinicia." if os.name == "nt" else "Backup de segurança criado e atualização aplicada com sucesso.",
         }
     except HTTPException:
+        conn.close()
         raise
     except Exception as err:
         try:

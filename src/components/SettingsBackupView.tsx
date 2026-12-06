@@ -264,7 +264,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   const [tunnelFixedUrlInput, setTunnelFixedUrlInput] = useState('');
 
   // System Updates (Admin only)
-  const [currentVersion, setCurrentVersion] = useState('2.8.2');
+  const [currentVersion, setCurrentVersion] = useState('2.8.3');
   const [dataDirectory, setDataDirectory] = useState('C:\\TEC_Dados');
   const [updatesHistory, setUpdatesHistory] = useState<SystemUpdateEntry[]>([]);
   const [updateFile, setUpdateFile] = useState<File | null>(null);
@@ -278,6 +278,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
     message: string;
   } | null>(null);
   const [reconnectingAfterUpdate, setReconnectingAfterUpdate] = useState(false);
+  const [updateVerificationFailed, setUpdateVerificationFailed] = useState(false);
   const [confirmRollbackId, setConfirmRollbackId] = useState<number | null>(null);
   const [rollingBackId, setRollingBackId] = useState<number | null>(null);
 
@@ -360,7 +361,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
           dataDirectory: string;
           updates: SystemUpdateEntry[];
         }>('/api/system/updates');
-        setCurrentVersion(updRes.currentVersion || '2.8.2');
+        setCurrentVersion(updRes.currentVersion || '2.8.3');
         setDataDirectory(updRes.dataDirectory || 'C:\\TEC_Dados');
         setUpdatesHistory(updRes.updates || []);
       } catch {
@@ -840,6 +841,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
     setErrorMsg('');
     setSaveFeedback('');
     setUpdateResultInfo(null);
+    setUpdateVerificationFailed(false);
     setUpdatingSystem(true);
     try {
       const fd = new FormData();
@@ -863,23 +865,26 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
       if (res.autoRestarting) {
         setReconnectingAfterUpdate(true);
         const startAt = Date.now();
-        const checkHealth = async () => {
-          if (Date.now() - startAt > 30000) {
+        const verifyUpdate = async () => {
+          if (Date.now() - startAt > 60000) {
             setReconnectingAfterUpdate(false);
+            setUpdateVerificationFailed(true);
+            setSaveFeedback('');
             return;
           }
           try {
-            const h = await fetch('/api/health', { cache: 'no-store' });
-            if (h.ok) {
+            const status = await apiFetch<{ currentVersion: string }>('/api/system/updates');
+            if (status.currentVersion?.trim() === res.version.trim()) {
+              setUpdateVerificationFailed(false);
               window.location.reload();
               return;
             }
           } catch {
-            // server still restarting
+            // The server can be unavailable while the updater is replacing files.
           }
-          setTimeout(checkHealth, 1200);
+          setTimeout(verifyUpdate, 1500);
         };
-        setTimeout(checkHealth, 3500);
+        setTimeout(verifyUpdate, 3500);
       } else {
         await loadAuxData();
         onRefreshAll();
@@ -2240,7 +2245,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                   Atualização Segura do Sistema (Sem Perda de Dados)
                 </h3>
                 <p className="text-slate-500 mt-0.5">
-                  Envie o pacote <code>.zip</code> baixado do GitHub Actions ou o novo executável <code>ControleEstoqueTEC.exe</code>.
+                  Envie o pacote Windows <code>ControleEstoqueTEC-Windows-x64.zip</code> da aba Releases ou o instalador <code>Setup.exe</code>. O ZIP de código-fonte do GitHub não contém o programa.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -2259,12 +2264,15 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                 Pasta de dados isolada: <code className="font-mono font-semibold">{dataDirectory}</code>
               </div>
               <div className="text-[11px]">
-                Antes de preparar qualquer atualização, o sistema valida o pacote, cria um backup automático completo (SQLite + fotos + anexos + Oficina), substitui apenas os arquivos do programa e executa migrações aditivas. Em caso de falha, o backup anterior é restaurado automaticamente.
+                Antes de atualizar, o sistema valida o pacote e cria um backup completo (banco, fotos, anexos e Oficina). A atualização substitui apenas arquivos do programa; os dados ficam na pasta isolada e o backup permanece disponível se houver falha.
               </div>
             </div>
 
             <form onSubmit={handleApplySystemUpdate} className="space-y-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30">
               <div className="font-semibold text-sm">Selecionar pacote de atualização (.zip ou .exe)</div>
+              <p className="text-[11px] text-slate-500">
+                Use o arquivo da Release chamado <code>ControleEstoqueTEC-Windows-x64.zip</code> ou <code>EstoqueTec_Setup_v2.8.3.exe</code>; não use “Source code (zip)”.
+              </p>
               <div className="flex flex-wrap items-center gap-3">
                 <input
                   type="file"
@@ -2296,17 +2304,26 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                   <div className="font-semibold text-blue-900 dark:text-blue-200">
                     {reconnectingAfterUpdate
                       ? `Aplicando atualização v${updateResultInfo.version} e reiniciando o sistema automaticamente...`
-                      : `Atualização aplicada para v${updateResultInfo.version}`}
+                      : updateVerificationFailed
+                        ? `Não foi possível confirmar a atualização v${updateResultInfo.version}`
+                        : `Atualização aplicada para v${updateResultInfo.version}`}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => window.location.reload()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${reconnectingAfterUpdate ? 'animate-spin' : ''}`} />
-                    {reconnectingAfterUpdate ? 'Aguardando reinício...' : 'Recarregar Sistema'}
-                  </button>
+                  {!updateVerificationFailed && (
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${reconnectingAfterUpdate ? 'animate-spin' : ''}`} />
+                      {reconnectingAfterUpdate ? 'Aguardando reinício...' : 'Recarregar Sistema'}
+                    </button>
+                  )}
                 </div>
+                {updateVerificationFailed && (
+                  <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-800 dark:bg-red-950/30 dark:text-red-200">
+                    O servidor não confirmou a versão nova. A versão atual informada é v{currentVersion}. Seus dados foram preservados. Baixe o pacote Windows em Releases (não o ZIP de código-fonte do GitHub) e, se necessário, execute o instalador como administrador. Consulte o log de atualização antes de tentar novamente.
+                  </div>
+                )}
                 <div>
                   Backup preventivo criado: <code className="font-mono">{updateResultInfo.backupFilename}</code>
                 </div>

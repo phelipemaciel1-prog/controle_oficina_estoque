@@ -53,14 +53,20 @@ export function normalizeOrderRecord(
   idx: number
 ): ServiceOrder {
   const record: Record<string, unknown> = { ...raw };
+  const normalizeKey = (key: string) =>
+    key
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]/g, '');
   const normalizedKeys = new Map(
     Object.keys(record).map(
-      (key) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), key] as const
+      (key) => [normalizeKey(key), key] as const
     )
   );
   const value = (key: string): unknown => {
     if (record[key] !== undefined) return record[key];
-    const actualKey = normalizedKeys.get(key.toLowerCase().replace(/[^a-z0-9]/g, ''));
+    const actualKey = normalizedKeys.get(normalizeKey(key));
     return actualKey === undefined ? undefined : record[actualKey];
   };
   const text = (key: string, fallback = ''): string => {

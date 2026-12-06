@@ -12,6 +12,7 @@ import {
   removeOrdersAndRestoreSources,
 } from './orderIntegration';
 import { getStockOrderFields } from './stockOrderFields';
+import { normalizeOrderRecord } from './storageMigration';
 
 function order(overrides: Partial<ServiceOrder> = {}): ServiceOrder {
   return {
@@ -78,6 +79,16 @@ test('marks RGs for any workshop order with a budget or reprocess number, includ
   ]);
 
   assert.deepEqual([...marked], ['RG100', 'RG200', 'RG400']);
+});
+
+test('recognizes imported accented OS headings when scanning existing workshop orders', () => {
+  const importedOrder = normalizeOrderRecord(
+    { ID: 'imported', RG: 'RG-987', 'OS Orçamento': 'ORC-987' },
+    0
+  );
+
+  assert.equal(importedOrder.osOrcamento, 'ORC-987');
+  assert.deepEqual([...getWorkshopOrderRgs([importedOrder])], ['RG987']);
 });
 
 test('previews conflicts and preserves the full source record while filling empty fields', () => {
