@@ -45,7 +45,7 @@ import {
   type StockColumnsAdminConfig,
 } from '../types';
 import { isOrderCompleted, type ServiceOrder } from '../oficina/types';
-import { normalizeOrderRg } from '../oficina/utils/orderIntegration';
+import { normalizeOrderRgForLookup } from '../oficina/utils/orderIntegration';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { BatchFiscalModal } from './BatchFiscalModal';
 import { ColumnConfiguratorModal } from './ColumnConfiguratorModal';
@@ -214,7 +214,7 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
         if (cancelled) return;
         const openRgs = state.orders
           .filter((order) => !isOrderCompleted(order))
-          .map((order) => normalizeOrderRg(order.rg))
+          .map((order) => normalizeOrderRgForLookup(order.rg))
           .filter(Boolean);
         setWorkshopOrderRgs(new Set(openRgs));
       })
@@ -1155,14 +1155,15 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
                                   >
                                     {val}
                                   </button>
-                                  {workshopOrderRgs.has(normalizeOrderRg(eq.rg)) && (
+                                  {workshopOrderRgs.has(normalizeOrderRgForLookup(eq.rg)) && (
                                     <span
                                       role="img"
-                                      aria-label="OS aberta na Oficina"
-                                      title="OS aberta na Oficina"
-                                      className="inline-flex items-center text-amber-600 dark:text-amber-400"
+                                      aria-label="Equipamento em atendimento na Oficina"
+                                      title="Equipamento em atendimento na Oficina"
+                                      className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200"
                                     >
                                       <Cog className="h-3.5 w-3.5" />
+                                      Oficina
                                     </span>
                                   )}
                                   {blocked && (

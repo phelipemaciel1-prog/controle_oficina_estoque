@@ -25,6 +25,8 @@ jobs:
       - name: Instalar dependências Frontend e gerar build
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
+          npm test
+          npm run lint
           npm run build
 
       - name: Configurar Python 3.11 (64-bit)
@@ -38,6 +40,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r python_server/requirements.txt
 
+      - name: Testar backup e restauração de Estoque + Oficina
+        run: python -m unittest test_backup_paths
+        working-directory: python_server
+
       - name: Gerar ControleEstoqueTEC.exe com PyInstaller
         run: |
           pyinstaller --clean --noconfirm python_server/TEC.spec
@@ -50,7 +56,7 @@ jobs:
           Copy-Item windows_scripts/*.bat release_bundle/
           Copy-Item windows_scripts/*.vbs release_bundle/
           Copy-Item -Recurse docs release_bundle/docs
-          @{ version = "2.7.0"; builtAt = (Get-Date).ToString("o") } | ConvertTo-Json | Set-Content release_bundle/manifest.json -Encoding UTF8
+          @{ version = "2.7.1"; builtAt = (Get-Date).ToString("o") } | ConvertTo-Json | Set-Content release_bundle/manifest.json -Encoding UTF8
           Compress-Archive -Path release_bundle/* -DestinationPath ControleEstoqueTEC-Windows-x64.zip -Force
 
       - name: Compilar Instalador de Um Clique (Setup.exe via Inno Setup)

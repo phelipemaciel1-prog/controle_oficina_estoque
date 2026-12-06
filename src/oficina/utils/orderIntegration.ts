@@ -47,6 +47,10 @@ export function normalizeOrderRg(value: string | null | undefined): string {
   return String(value || '').trim().toUpperCase();
 }
 
+export function normalizeOrderRgForLookup(value: string | null | undefined): string {
+  return normalizeOrderRg(value).replace(/[^A-Z0-9]/g, '');
+}
+
 export function findOrderBudgetDuplicates(
   orders: ServiceOrder[],
   candidate: ServiceOrder

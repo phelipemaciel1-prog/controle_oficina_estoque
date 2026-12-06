@@ -5,6 +5,7 @@ import {
   findOrderBudgetDuplicates,
   getOrderMergeConflicts,
   mergeDuplicateOrder,
+  normalizeOrderRgForLookup,
   orderRgsConflict,
   removeOrdersAndRestoreSources,
 } from './orderIntegration';
@@ -50,6 +51,12 @@ test('blocks integration only when both non-empty normalized RGs disagree', () =
   assert.equal(orderRgsConflict(order({ rg: ' rg-1 ' }), order({ id: 'incoming', rg: 'RG-1' })), false);
   assert.equal(orderRgsConflict(order(), order({ id: 'incoming', rg: '' })), false);
   assert.equal(orderRgsConflict(order(), order({ id: 'incoming', rg: 'RG-2' })), true);
+});
+
+test('matches stock and workshop RGs when formatting separators differ', () => {
+  assert.equal(normalizeOrderRgForLookup(' rg-123.45 '), normalizeOrderRgForLookup('RG 12345'));
+  assert.equal(normalizeOrderRgForLookup('RG-001'), 'RG001');
+  assert.equal(normalizeOrderRgForLookup(''), '');
 });
 
 test('previews conflicts and preserves the full source record while filling empty fields', () => {

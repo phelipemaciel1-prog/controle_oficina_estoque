@@ -1,19 +1,31 @@
+import io
 import json
 import os
 import sqlite3
+import tempfile
 import unicodedata
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
 from auth import hash_password
 from paths import ensure_tec_directories, get_backup_directory, get_bundled_resource_dir
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.7.1"
 CURRENT_SCHEMA_VERSION = 2
 
 DEFAULT_USER_COLUMNS = ["cdd", "rg", "logomarca", "modelo", "etiqueta", "status", "condicao", "data_estoque"]
+BACKUP_FOLDERS = (
+    "fotografias",
+    "documentos",
+    "planilhas",
+    "inventarios",
+    "relatorios",
+    "configuracoes",
+    "oficina_anexos",
+    "certs",
+)
 ALL_EQUIPMENT_COLUMNS = [
     "cdd", "rg", "logomarca", "modelo", "etiqueta", "status", "condicao",
     "descricao", "endereco", "patrimonio", "voltagem", "nf", "os", "hu",
@@ -66,7 +78,7 @@ def create_sync_snapshot_backup(conn: sqlite3.Connection, actor_name: str, notes
     try:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.write(temp_db_path, "banco_de_dados/tec_estoque.db")
-            for folder in ("fotografias", "documentos", "planilhas", "inventarios", "relatorios", "configuracoes", "oficina_anexos", "certs"):
+            for folder in BACKUP_FOLDERS:
                 fdir = Path(paths["root"]) / folder
                 if fdir.exists():
                     for file in fdir.rglob("*"):
@@ -120,16 +132,7 @@ def create_full_backup(
     try:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.write(temp_db_path, "banco_de_dados/tec_estoque.db")
-            for folder in (
-                "fotografias",
-                "documentos",
-                "planilhas",
-                "inventarios",
-                "relatorios",
-                "configuracoes",
-                "oficina_anexos",
-                "certs",
-            ):
+            for folder in BACKUP_FOLDERS:
                 fdir = Path(paths["root"]) / folder
                 if fdir.exists():
                     for file in fdir.rglob("*"):
@@ -161,6 +164,76 @@ def create_full_backup(
     if backup_type == "AUTOMATICO":
         _apply_backup_retention(conn)
     return {"filename": fname, "sizeBytes": size, "createdAt": now, "backupType": backup_type}
+
+
+def restore_full_backup(archive_bytes: bytes) -> dict:
+    paths = ensure_tec_directories()
+    data_root = Path(paths["root"]).resolve()
+    db_path = get_db_path()
+
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(archive_bytes), "r")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Arquivo de backup ZIP inválido.") from exc
+
+    with archive:
+        names = archive.namelist()
+        db_member_name = "banco_de_dados/tec_estoque.db"
+        if db_member_name not in names:
+            raise ValueError("Backup inválido: banco de dados ausente.")
+        if archive.testzip() is not None:
+            raise ValueError("Backup inválido: um ou mais arquivos estão corrompidos.")
+
+        files_to_restore: list[tuple[zipfile.ZipInfo, Path]] = []
+        allowed_folders = set(BACKUP_FOLDERS)
+        for member in archive.infolist():
+            if member.is_dir():
+                continue
+            member_name = member.filename.replace("\\", "/")
+            relative_path = PurePosixPath(member_name)
+            if relative_path.is_absolute() or any(part in ("", ".", "..") for part in relative_path.parts):
+                raise ValueError("Backup inválido: caminho de arquivo inseguro.")
+            if not relative_path.parts or relative_path.parts[0] not in allowed_folders:
+                continue
+            if len(relative_path.parts) < 2:
+                raise ValueError("Backup inválido: caminho de arquivo incompleto.")
+
+            target = (data_root / Path(*relative_path.parts)).resolve()
+            if data_root not in target.parents:
+                raise ValueError("Backup inválido: caminho fora da pasta de dados.")
+            files_to_restore.append((member, target))
+
+        database_bytes = archive.read(db_member_name)
+        restored_files = 0
+        for member, target in files_to_restore:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temp_path: Optional[Path] = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp_file:
+                    temp_path = Path(temp_file.name)
+                    temp_file.write(archive.read(member))
+                os.replace(temp_path, target)
+            finally:
+                if temp_path is not None and temp_path.exists():
+                    temp_path.unlink()
+            restored_files += 1
+
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{db_path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink()
+        temp_db_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=db_path.parent, delete=False) as temp_db:
+                temp_db_path = Path(temp_db.name)
+                temp_db.write(database_bytes)
+            os.replace(temp_db_path, db_path)
+        finally:
+            if temp_db_path is not None and temp_db_path.exists():
+                temp_db_path.unlink()
+
+    return {"databaseRestored": True, "filesRestored": restored_files}
 
 
 def _apply_backup_retention(conn: sqlite3.Connection) -> None:

@@ -47,6 +47,7 @@ from database import (
     init_db,
     norm_pt_sql,
     record_audit_log,
+    restore_full_backup,
     sync_equipment_catalogs,
 )
 from https_cert import ensure_local_https_certificate, get_lan_ipv4_addresses
@@ -2933,6 +2934,13 @@ async def inspect_backup(file: UploadFile = File(...), _user: Dict[str, Any] = D
 @app.post("/api/backups/restore")
 async def restore_backup(file: UploadFile = File(...), user: Dict[str, Any] = Depends(require_perm("manage_backups"))):
     raw = await file.read()
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+            if "banco_de_dados/tec_estoque.db" not in zf.namelist():
+                raise HTTPException(status_code=400, detail="Backup inválido: banco de dados ausente.")
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="Arquivo de backup ZIP inválido.") from exc
+
     safety_conn = get_connection()
     try:
         create_full_backup(
@@ -2945,20 +2953,10 @@ async def restore_backup(file: UploadFile = File(...), user: Dict[str, Any] = De
         raise HTTPException(status_code=500, detail=f"Falha ao criar backup de segurança pré-restauração: {exc}") from exc
     finally:
         safety_conn.close()
-    paths = ensure_tec_directories()
-    db_path = get_db_path()
-    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
-        if "banco_de_dados/tec_estoque.db" not in zf.namelist():
-            raise HTTPException(status_code=400, detail="Backup inválido: banco de dados ausente.")
-        db_path.write_bytes(zf.read("banco_de_dados/tec_estoque.db"))
-        for member in zf.infolist():
-            if member.is_dir():
-                continue
-            top = member.filename.split("/")[0]
-            if top in ("fotografias", "documentos", "planilhas", "inventarios", "relatorios", "configuracoes", "oficina_anexos", "certs"):
-                target = Path(paths["root"]) / member.filename
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(member.filename))
+    try:
+        restore_full_backup(raw)
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(status_code=400, detail=f"Falha ao restaurar backup: {exc}") from exc
     await ws_manager.broadcast("backups", "restore", "full", user["full_name"])
     return {"ok": True}
 

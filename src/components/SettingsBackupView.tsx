@@ -263,7 +263,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   const [tunnelFixedUrlInput, setTunnelFixedUrlInput] = useState('');
 
   // System Updates (Admin only)
-  const [currentVersion, setCurrentVersion] = useState('2.7.0');
+  const [currentVersion, setCurrentVersion] = useState('2.7.1');
   const [dataDirectory, setDataDirectory] = useState('C:\\TEC_Dados');
   const [updatesHistory, setUpdatesHistory] = useState<SystemUpdateEntry[]>([]);
   const [updateFile, setUpdateFile] = useState<File | null>(null);
@@ -359,7 +359,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
           dataDirectory: string;
           updates: SystemUpdateEntry[];
         }>('/api/system/updates');
-        setCurrentVersion(updRes.currentVersion || '2.7.0');
+        setCurrentVersion(updRes.currentVersion || '2.7.1');
         setDataDirectory(updRes.dataDirectory || 'C:\\TEC_Dados');
         setUpdatesHistory(updRes.updates || []);
       } catch {
@@ -1608,7 +1608,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
             <div>
               <h3 className="font-display font-semibold text-base">Backup Completo e Restauração (.zip)</h3>
               <p className="text-xs text-slate-500">
-                Inclui banco de dados SQLite, fotografias, anexos da Oficina, PDFs, XMLs, planilhas importadas, certificados e configurações.
+                Inclui o banco SQLite, ordens e anexos da Oficina sincronizados no servidor, fotografias, PDFs, XMLs, planilhas, certificados e configurações. Anexos que existam apenas neste navegador devem ser exportados pelo backup .json da Oficina.
               </p>
             </div>
             {canBackups && (
