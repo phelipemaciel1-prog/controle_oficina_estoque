@@ -8,7 +8,7 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from auth import hash_password
 from paths import ensure_tec_directories, get_app_base_dir, get_backup_directory, get_bundled_resource_dir
