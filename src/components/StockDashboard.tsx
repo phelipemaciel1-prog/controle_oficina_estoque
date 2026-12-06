@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
+  Cog,
   Edit3,
   Eye,
   Plus,
@@ -43,6 +44,8 @@ import {
   type EquipmentTagType,
   type StockColumnsAdminConfig,
 } from '../types';
+import { isOrderCompleted, type ServiceOrder } from '../oficina/types';
+import { normalizeOrderRg } from '../oficina/utils/orderIntegration';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { BatchFiscalModal } from './BatchFiscalModal';
 import { ColumnConfiguratorModal } from './ColumnConfiguratorModal';
@@ -84,6 +87,8 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   const [data, setData] = useState<EquipmentsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [workshopOrderRgs, setWorkshopOrderRgs] = useState<Set<string>>(new Set());
+  const [workshopOrdersError, setWorkshopOrdersError] = useState('');
   const [printMenuOpen, setPrintMenuOpen] = useState(false);
   const [printingPdf, setPrintingPdf] = useState(false);
 
@@ -197,6 +202,34 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   useEffect(() => {
     loadEquipments();
   }, [loadEquipments, syncTrigger]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setWorkshopOrdersError('');
+    apiFetch<{ orders: ServiceOrder[] }>('/api/oficina/state')
+      .then((state) => {
+        if (!Array.isArray(state.orders)) {
+          throw new Error('Resposta da Oficina inválida.');
+        }
+        if (cancelled) return;
+        const openRgs = state.orders
+          .filter((order) => !isOrderCompleted(order))
+          .map((order) => normalizeOrderRg(order.rg))
+          .filter(Boolean);
+        setWorkshopOrderRgs(new Set(openRgs));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setWorkshopOrdersError(
+          err instanceof Error
+            ? `Não foi possível verificar OS abertas na Oficina: ${err.message}`
+            : 'Não foi possível verificar OS abertas na Oficina.'
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [syncTrigger]);
 
   const dedupeCatalog = useCallback((items: CatalogItem[]) => {
     const seen = new Set<string>();
@@ -998,6 +1031,11 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
           {error}
         </div>
       )}
+      {workshopOrdersError && (
+        <div role="status" className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-sm text-amber-800 dark:text-amber-200">
+          {workshopOrdersError} A indicação junto ao RG pode estar desatualizada.
+        </div>
+      )}
 
       {/* Main Equipment Table */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
@@ -1117,6 +1155,16 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
                                   >
                                     {val}
                                   </button>
+                                  {workshopOrderRgs.has(normalizeOrderRg(eq.rg)) && (
+                                    <span
+                                      role="img"
+                                      aria-label="OS aberta na Oficina"
+                                      title="OS aberta na Oficina"
+                                      className="inline-flex items-center text-amber-600 dark:text-amber-400"
+                                    >
+                                      <Cog className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
                                   {blocked && (
                                     <span
                                       title="Equipamento BLOQUEADO"

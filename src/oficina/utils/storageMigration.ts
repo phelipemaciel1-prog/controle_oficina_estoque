@@ -76,6 +76,9 @@ export function normalizeOrderRecord(raw: Partial<ServiceOrder>, idx: number): S
     estoqueBaixado: Array.isArray(raw.estoqueBaixado) ? raw.estoqueBaixado : [],
     stockOrigin: Boolean(raw.stockOrigin),
     stockCondicao: raw.stockCondicao || '',
+    integratedSources: Array.isArray(raw.integratedSources)
+      ? raw.integratedSources.map((source, sourceIdx) => normalizeOrderRecord(source, sourceIdx))
+      : undefined,
   };
 }
 

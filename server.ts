@@ -43,8 +43,11 @@ import {
 import { ensureLocalHttpsCertificate, getLanIpv4Addresses } from './server/httpsCert.ts';
 import {
   ensureTecDirectories,
+  getBackupDirectory,
   getTecPaths,
+  resolveBackupHistoryPath,
   resolveSafeSubpath,
+  setBackupDirectory,
   writeSystemLog,
 } from './server/paths.ts';
 import {
@@ -3516,8 +3519,27 @@ app.get('/api/global-search', authenticateMiddleware, requireAnyPermission(['vie
 
 // Backup & Restore routes
 app.get('/api/backups', authenticateMiddleware, requirePermission('view_stock'), (_req, res) => {
-  const rows = getDb().prepare('SELECT * FROM backup_history ORDER BY created_at DESC').all();
+  const rows = getDb()
+    .prepare('SELECT id, filename, size_bytes, backup_type, created_by, created_at, notes FROM backup_history ORDER BY created_at DESC')
+    .all();
   res.json({ backups: rows });
+});
+
+app.get('/api/backups/location', authenticateMiddleware, requirePermission('manage_backups'), (_req, res) => {
+  try {
+    res.json({ directory: getBackupDirectory() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Não foi possível ler a pasta de backup.' });
+  }
+});
+
+app.put('/api/backups/location', authenticateMiddleware, requirePermission('manage_backups'), (req, res) => {
+  try {
+    const directory = setBackupDirectory(String(req.body?.directory || ''));
+    res.json({ ok: true, directory });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Pasta de backup inválida.' });
+  }
 });
 
 app.post('/api/backups/create', authenticateMiddleware, requirePermission('manage_backups'), async (req: AuthenticatedRequest, res) => {
@@ -3531,9 +3553,21 @@ app.post('/api/backups/create', authenticateMiddleware, requirePermission('manag
 });
 
 app.get('/api/backups/:filename/download', authenticateMiddleware, requirePermission('manage_backups'), (req, res) => {
-  const paths = getTecPaths();
   const filename = path.basename(String(req.params.filename));
-  const abs = resolveSafeSubpath(paths.backups, filename);
+  const row = getDb()
+    .prepare('SELECT filename, rel_path FROM backup_history WHERE filename = ? ORDER BY created_at DESC LIMIT 1')
+    .get(filename) as { filename: string; rel_path: string } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Arquivo de backup não encontrado.' });
+    return;
+  }
+  let abs: string;
+  try {
+    abs = resolveBackupHistoryPath(row.filename, row.rel_path);
+  } catch {
+    res.status(400).json({ error: 'Caminho de backup inválido.' });
+    return;
+  }
   if (!fs.existsSync(abs)) {
     res.status(404).json({ error: 'Arquivo de backup não encontrado.' });
     return;

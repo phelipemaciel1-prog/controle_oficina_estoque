@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ServiceOrder, AppConfig } from '../types';
+import { apiFetch } from '../../lib/api';
 import {
   exportAllAttachmentsBase64,
   importAllAttachmentsBase64,
@@ -8,7 +9,7 @@ import {
   AutoBackupSnapshot,
 } from '../utils/attachmentsDb';
 import { scanAllLegacyOrdersInStorage, LegacySnapshotFound } from '../utils/storageMigration';
-import { X, HardDriveDownload, Upload, CheckCircle2, AlertCircle, Database, RefreshCw, History } from 'lucide-react';
+import { X, HardDriveDownload, Upload, CheckCircle2, AlertCircle, Database, RefreshCw, History, Archive } from 'lucide-react';
 
 interface BackupModalProps {
   isOpen: boolean;
@@ -23,6 +24,7 @@ interface BackupModalProps {
     config: AppConfig;
   }) => void;
   onBackupExported?: (exportedAtIso: string) => void;
+  canManageBackups: boolean;
 }
 
 interface FullBackupFile {
@@ -43,6 +45,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({
   lastSavedAt,
   onRestoreBackup,
   onBackupExported,
+  canManageBackups,
 }) => {
   const [includeAttachments, setIncludeAttachments] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -96,6 +99,23 @@ export const BackupModal: React.FC<BackupModalProps> = ({
     } catch (err) {
       console.error(err);
       setErrorMsg('Erro ao gerar o arquivo de backup.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateFullSystemBackup = async () => {
+    setBusy(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const result = await apiFetch<{ filename: string }>('/api/backups/create', {
+        method: 'POST',
+        body: JSON.stringify({ notes: 'Backup completo solicitado pela Oficina' }),
+      });
+      setStatusMsg(`Backup completo de Estoque + Oficina salvo no servidor: ${result.filename}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Não foi possível gerar o backup completo.');
     } finally {
       setBusy(false);
     }
@@ -194,7 +214,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({
             <div>
               <h3 className="text-lg font-bold">Backup &amp; Restauração de Dados</h3>
               <p className="text-xs text-sky-200">
-                Salve uma cópia completa (OS, Peças, Configurações e Anexos) no seu PC
+                Exportação local das OS, peças, configurações e anexos da Oficina
               </p>
             </div>
           </div>
@@ -221,6 +241,27 @@ export const BackupModal: React.FC<BackupModalProps> = ({
               <span>{errorMsg}</span>
             </div>
           )}
+
+          <div className="border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 space-y-3 bg-emerald-50/40 dark:bg-emerald-950/20">
+            <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">Backup completo do sistema (.zip)</h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Reúne banco de dados do Estoque e da Oficina, fotos, documentos e anexos sincronizados no servidor. Os anexos que ainda existem apenas neste navegador também devem ser exportados no arquivo local abaixo.
+            </p>
+            {canManageBackups ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleCreateFullSystemBackup}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-white text-xs font-bold disabled:opacity-50"
+                style={{ backgroundColor: 'var(--tec-primary)' }}
+              >
+                <Archive className="w-4 h-4" />
+                {busy ? 'Criando backup...' : 'Criar backup completo Estoque + Oficina'}
+              </button>
+            ) : (
+              <p className="text-xs text-slate-500">A criação do backup completo requer permissão de gerenciamento de backups.</p>
+            )}
+          </div>
 
           {/* Auto-Save Status */}
           <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -257,9 +298,9 @@ export const BackupModal: React.FC<BackupModalProps> = ({
 
           {/* Export Backup */}
           <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-4 space-y-3">
-            <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">1. Baixar Backup Completo (.json)</h4>
+            <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">Exportar dados locais da Oficina (.json)</h4>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Gera um arquivo único de backup com todas as OS adicionadas/editadas, catálogo de peças, configurações personalizadas e arquivos anexados.
+              Gera um arquivo com OS, catálogo de peças, configurações e anexos locais da Oficina. Este arquivo não substitui o backup completo do Estoque em .zip.
             </p>
             <label className="flex items-center space-x-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
               <input

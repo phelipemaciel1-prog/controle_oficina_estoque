@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict
 
@@ -76,6 +77,64 @@ def ensure_tec_directories(custom_root: str | None = None) -> Dict[str, str]:
     for p in paths.values():
         Path(p).mkdir(parents=True, exist_ok=True)
     return paths
+
+
+def _is_within_directory(base_dir: str, candidate: str) -> bool:
+    base = os.path.normcase(os.path.abspath(base_dir))
+    target = os.path.normcase(os.path.abspath(candidate))
+    try:
+        return os.path.commonpath((base, target)) == base
+    except ValueError:
+        return False
+
+
+def _validate_backup_directory(directory: str, paths: Dict[str, str]) -> str:
+    if not os.path.isabs(directory):
+        raise ValueError("Informe um caminho absoluto para a pasta de backup.")
+    resolved = os.path.realpath(os.path.abspath(directory))
+    if os.path.dirname(resolved) == resolved:
+        raise ValueError("Escolha uma pasta específica, não a raiz de uma unidade.")
+    is_in_data_root = _is_within_directory(paths["root"], resolved)
+    is_in_default_backup = _is_within_directory(paths["backups"], resolved)
+    contains_data_root = _is_within_directory(resolved, paths["root"])
+    if (is_in_data_root and not is_in_default_backup) or contains_data_root:
+        raise ValueError(
+            "Escolha a pasta padrão de backups ou uma pasta fora de C:\\TEC_Dados "
+            "para evitar incluir backups dentro dos próprios arquivos."
+        )
+    return resolved
+
+
+def get_backup_directory() -> str:
+    paths = ensure_tec_directories()
+    location_file = Path(paths["root"]) / "backup_location.txt"
+    if not location_file.exists():
+        return paths["backups"]
+    configured = location_file.read_text(encoding="utf-8").strip()
+    if not configured:
+        raise ValueError("O caminho configurado para backups está vazio.")
+    return _validate_backup_directory(configured, paths)
+
+
+def set_backup_directory(directory: str) -> str:
+    paths = ensure_tec_directories()
+    if not directory.strip():
+        raise ValueError("Informe a pasta onde os backups serão salvos.")
+    resolved = _validate_backup_directory(directory.strip(), paths)
+    target = Path(resolved)
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.NamedTemporaryFile(prefix=".tec-backup-write-test-", dir=target, delete=True):
+            pass
+    except OSError as exc:
+        raise ValueError(
+            "Não foi possível gravar na pasta selecionada. Verifique o caminho e as permissões do servidor."
+        ) from exc
+    location_file = Path(paths["root"]) / "backup_location.txt"
+    temporary = location_file.with_suffix(".txt.tmp")
+    temporary.write_text(resolved, encoding="utf-8")
+    temporary.replace(location_file)
+    return resolved
 
 
 def resolve_safe_subpath(base_dir: str, rel_path: str) -> Path:

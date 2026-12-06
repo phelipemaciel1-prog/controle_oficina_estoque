@@ -236,6 +236,9 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   // Backups
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [backupCfg, setBackupCfg] = useState({ autoDailyEnabled: true, autoHour: '23:00', retentionCount: 14 });
+  const [backupDirectory, setBackupDirectory] = useState('');
+  const [backupLocationSaving, setBackupLocationSaving] = useState(false);
+  const [backupLocationError, setBackupLocationError] = useState('');
   const [inspectResult, setInspectResult] = useState<{
     file: File;
     manifest: Record<string, unknown>;
@@ -260,7 +263,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   const [tunnelFixedUrlInput, setTunnelFixedUrlInput] = useState('');
 
   // System Updates (Admin only)
-  const [currentVersion, setCurrentVersion] = useState('2.6.0');
+  const [currentVersion, setCurrentVersion] = useState('2.7.0');
   const [dataDirectory, setDataDirectory] = useState('C:\\TEC_Dados');
   const [updatesHistory, setUpdatesHistory] = useState<SystemUpdateEntry[]>([]);
   const [updateFile, setUpdateFile] = useState<File | null>(null);
@@ -302,6 +305,15 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
       if (nRes.paths?.root) setDataDirectory(nRes.paths.root);
       if (sRes.settings.backup_config) {
         setBackupCfg(sRes.settings.backup_config);
+      }
+      if (canBackups) {
+        try {
+          const location = await apiFetch<{ directory: string }>('/api/backups/location');
+          setBackupDirectory(location.directory);
+          setBackupLocationError('');
+        } catch (err) {
+          setBackupLocationError(err instanceof Error ? err.message : 'Não foi possível carregar a pasta de backup.');
+        }
       }
       if (sRes.settings.alerts_config) {
         setAlertsConfig({
@@ -347,14 +359,14 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
           dataDirectory: string;
           updates: SystemUpdateEntry[];
         }>('/api/system/updates');
-        setCurrentVersion(updRes.currentVersion || '2.6.0');
+        setCurrentVersion(updRes.currentVersion || '2.7.0');
         setDataDirectory(updRes.dataDirectory || 'C:\\TEC_Dados');
         setUpdatesHistory(updRes.updates || []);
       } catch {
         // ignore
       }
     }
-  }, [canResetPasswords, canSettings, isAdmin]);
+  }, [canBackups, canResetPasswords, canSettings, isAdmin]);
 
   useEffect(() => {
     loadAuxData();
@@ -1618,6 +1630,53 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
               </div>
             )}
           </div>
+
+          {canBackups && (
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-2">
+              <label className="block text-xs font-medium" htmlFor="backup-directory">
+                Pasta dos backups no computador servidor
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  id="backup-directory"
+                  type="text"
+                  value={backupDirectory}
+                  onChange={(e) => setBackupDirectory(e.target.value)}
+                  placeholder="Ex.: D:\\Backups da Oficina"
+                  className="min-w-[18rem] flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                  disabled={backupLocationSaving}
+                />
+                <button
+                  type="button"
+                  disabled={backupLocationSaving || !backupDirectory.trim()}
+                  onClick={async () => {
+                    setBackupLocationSaving(true);
+                    setBackupLocationError('');
+                    try {
+                      const saved = await apiFetch<{ directory: string }>('/api/backups/location', {
+                        method: 'PUT',
+                        body: JSON.stringify({ directory: backupDirectory }),
+                      });
+                      setBackupDirectory(saved.directory);
+                      setSaveFeedback('Pasta de backup salva e validada.');
+                    } catch (err) {
+                      setBackupLocationError(err instanceof Error ? err.message : 'Não foi possível salvar a pasta.');
+                    } finally {
+                      setBackupLocationSaving(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900 text-xs font-medium disabled:opacity-50"
+                >
+                  <FolderCog className="w-4 h-4" />
+                  {backupLocationSaving ? 'Validando...' : 'Salvar pasta'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Informe um caminho acessível pelo servidor. O instalador oferece seleção de pasta; o navegador não consegue navegar pelas pastas do computador servidor. Backups antigos não são movidos e continuam disponíveis.
+              </p>
+              {backupLocationError && <p className="text-xs text-red-600 dark:text-red-400">{backupLocationError}</p>}
+            </div>
+          )}
 
           {canSettings && (
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-4 text-xs">

@@ -15,6 +15,7 @@ import {
   getOrderOpenDays,
 } from '../types';
 import type { StockMaintenanceEquipment } from '../utils/networkSync';
+import { getStockOrderFields } from '../utils/stockOrderFields';
 import { DateInput } from './DateInput';
 import {
   Search,
@@ -224,23 +225,17 @@ export const TableView: React.FC<TableViewProps> = ({
     return stockMaintenanceEquipments
       .filter((eq) => !rgsWithOsSet.has((eq.rg || '').trim().toUpperCase()))
       .map((eq) => ({
+        ...getStockOrderFields(eq),
         id: `stock-virtual-${eq.rg}`,
         dataAvaliacao: eq.data_estoque || '',
         dataFinalizacao: '',
-        cdd: eq.cdd || '',
-        osOrcamento: eq.os || '',
-        rg: eq.rg,
-        marca: eq.logomarca || '',
-        modelo: eq.modelo || '',
         parecerTecnico: eq.tag_comment || 'AGUARDANDO ABERTURA DE OS',
         statusChecklist: 'PENDENTE',
         osReprocesso: '',
         statusOS: 'ABERTA / ENTRADA',
         pecasObservacao: '',
-        referenciaAmbev: eq.etiqueta || '',
         pecasSelecionadas: [],
         resumoPecas: '',
-        observacoes: eq.tag_comment ? `[Estoque] ${eq.tag_comment}` : '',
         situacaoAtual: 'EM MANUTENÇÃO (ESTOQUE)',
         anexos: [],
         tecnicoResponsavel: '',
@@ -248,8 +243,6 @@ export const TableView: React.FC<TableViewProps> = ({
         temperaturaFinal: '',
         historico: [],
         estoqueBaixado: [],
-        stockOrigin: true,
-        stockCondicao: eq.condicao || 'Em manutenção',
       }));
   }, [stockMaintenanceEquipments, rgsWithOsSet]);
 

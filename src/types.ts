@@ -336,7 +336,6 @@ export interface ThemeSettings {
 export interface BackupEntry {
   id: number;
   filename: string;
-  rel_path: string;
   size_bytes: number;
   backup_type: 'MANUAL' | 'AUTOMATICO' | 'PRE_MIGRACAO';
   created_by: string;

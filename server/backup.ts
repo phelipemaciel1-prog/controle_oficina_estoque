@@ -3,7 +3,12 @@ import path from 'node:path';
 import AdmZip from 'adm-zip';
 import type Database from 'better-sqlite3';
 import { getDb, getDbPath, reopenDb } from './db.ts';
-import { ensureTecDirectories, writeSystemLog } from './paths.ts';
+import {
+  ensureTecDirectories,
+  getBackupDirectory,
+  resolveBackupHistoryPath,
+  writeSystemLog,
+} from './paths.ts';
 
 const BACKUP_FOLDERS = [
   'fotografias',
@@ -24,8 +29,9 @@ export function createSyncSnapshotBackup(
   const paths = ensureTecDirectories();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const filename = `tec_backup_auto_${stamp}_${Math.floor(Math.random() * 900 + 100)}.zip`;
-  const zipPath = path.join(paths.backups, filename);
+  const zipPath = path.join(getBackupDirectory(), filename);
   const dbPath = getDbPath();
+  fs.mkdirSync(path.dirname(zipPath), { recursive: true });
 
   try {
     db.pragma('wal_checkpoint(TRUNCATE)');
@@ -47,7 +53,7 @@ export function createSyncSnapshotBackup(
 
   const manifest = {
     app: 'ESTOQUE TEC. MOVIMENTAÇÃO',
-    version: '2.6.0',
+    version: '2.7.0',
     createdAt: new Date().toISOString(),
     createdBy: actorName,
     backupType: 'AUTOMATICO',
@@ -62,7 +68,7 @@ export function createSyncSnapshotBackup(
     db.prepare(`
       INSERT INTO backup_history (filename, rel_path, size_bytes, backup_type, created_by, created_at, notes)
       VALUES (?, ?, ?, 'AUTOMATICO', ?, ?, ?)
-    `).run(filename, filename, stats.size, actorName, now, notes);
+    `).run(filename, zipPath, stats.size, actorName, now, notes);
     applyBackupRetention(db);
   } catch {
     // Table might not exist yet during very first migration; file backup is still safely on disk
@@ -79,36 +85,40 @@ export async function createFullBackup(
 ) {
   const paths = ensureTecDirectories();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const filename = `tec_backup_${stamp}.zip`;
-  const zipPath = path.join(paths.backups, filename);
-  const tempDbCopy = path.join(paths.backups, `tmp_${stamp}.db`);
-
-  await db.backup(tempDbCopy);
-
-  const zip = new AdmZip();
-  zip.addLocalFile(tempDbCopy, 'banco_de_dados', 'tec_estoque.db');
-
-  for (const folder of BACKUP_FOLDERS) {
-    const absFolder = path.join(paths.root, folder);
-    if (fs.existsSync(absFolder)) {
-      zip.addLocalFolder(absFolder, folder);
-    }
-  }
-
+  const suffix = Math.floor(Math.random() * 900_000 + 100_000);
+  const filename = `tec_backup_${stamp}_${suffix}.zip`;
+  const backupDirectory = getBackupDirectory();
+  const zipPath = path.join(backupDirectory, filename);
+  const tempDbCopy = path.join(backupDirectory, `tmp_${stamp}_${suffix}.db`);
+  fs.mkdirSync(backupDirectory, { recursive: true });
   const equipCount = (db.prepare('SELECT COUNT(*) as c FROM equipments WHERE is_active = 1').get() as { c: number }).c;
   const manifest = {
     app: 'ESTOQUE TEC. MOVIMENTAÇÃO',
-    version: '2.6.0',
+    version: '2.7.0',
     createdAt: new Date().toISOString(),
     createdBy: actorName,
     backupType,
     activeEquipments: equipCount,
   };
-  zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
-  zip.writeZip(zipPath);
+  try {
+    await db.backup(tempDbCopy);
+    const zip = new AdmZip();
+    zip.addLocalFile(tempDbCopy, 'banco_de_dados', 'tec_estoque.db');
 
-  if (fs.existsSync(tempDbCopy)) {
-    fs.unlinkSync(tempDbCopy);
+    for (const folder of BACKUP_FOLDERS) {
+      const absFolder = path.join(paths.root, folder);
+      if (fs.existsSync(absFolder)) {
+        zip.addLocalFolder(absFolder, folder);
+      }
+    }
+
+    zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
+    zip.writeZip(zipPath);
+  } catch (err) {
+    if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+    throw err;
+  } finally {
+    if (fs.existsSync(tempDbCopy)) fs.unlinkSync(tempDbCopy);
   }
 
   const stats = fs.statSync(zipPath);
@@ -117,7 +127,7 @@ export async function createFullBackup(
   db.prepare(`
     INSERT INTO backup_history (filename, rel_path, size_bytes, backup_type, created_by, created_at, notes)
     VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(filename, filename, stats.size, backupType, actorName, now, notes);
+  `).run(filename, zipPath, stats.size, backupType, actorName, now, notes);
 
   applyBackupRetention(db);
   writeSystemLog('INFO', `Backup ${backupType} criado: ${filename}`, { sizeBytes: stats.size });
@@ -132,7 +142,6 @@ export async function createFullBackup(
 }
 
 export function applyBackupRetention(db: Database.Database): void {
-  const paths = ensureTecDirectories();
   const row = db.prepare("SELECT value_json FROM app_settings WHERE key = 'backup_config'").get() as
     | { value_json: string }
     | undefined;
@@ -147,21 +156,32 @@ export function applyBackupRetention(db: Database.Database): void {
   }
 
   const autoRows = db
-    .prepare("SELECT id, filename FROM backup_history WHERE backup_type = 'AUTOMATICO' ORDER BY created_at DESC")
-    .all() as Array<{ id: number; filename: string }>;
+    .prepare("SELECT id, filename, rel_path FROM backup_history WHERE backup_type = 'AUTOMATICO' ORDER BY created_at DESC")
+    .all() as Array<{ id: number; filename: string; rel_path: string }>;
 
   if (autoRows.length > retention) {
     const excess = autoRows.slice(retention);
     for (const item of excess) {
-      const target = path.join(paths.backups, item.filename);
-      if (fs.existsSync(target)) {
-        try {
-          fs.unlinkSync(target);
-        } catch {
-          // ignore unlink error
-        }
+      let target: string;
+      try {
+        target = resolveBackupHistoryPath(item.filename, item.rel_path);
+      } catch (err) {
+        writeSystemLog('ERROR', 'Caminho de backup inválido durante a retenção', {
+          filename: item.filename,
+          error: String(err),
+        });
+        continue;
       }
-      db.prepare('DELETE FROM backup_history WHERE id = ?').run(item.id);
+      try {
+        if (!fs.existsSync(path.dirname(target))) continue;
+        if (fs.existsSync(target)) fs.unlinkSync(target);
+        db.prepare('DELETE FROM backup_history WHERE id = ?').run(item.id);
+      } catch (err) {
+        writeSystemLog('ERROR', 'Falha ao remover backup antigo por retenção', {
+          filename: item.filename,
+          error: String(err),
+        });
+      }
     }
   }
 }
@@ -238,7 +258,7 @@ export function startBackupScheduler(): NodeJS.Timeout {
       if (!cfg.autoDailyEnabled) return;
 
       const now = new Date();
-      const today = now.toISOString().slice(0, 10);
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       if (cfg.lastAutoBackupDate === today) return;
 
       const [targetHourStr, targetMinStr] = String(cfg.autoHour || '23:00').split(':');

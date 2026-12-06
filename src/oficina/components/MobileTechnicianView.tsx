@@ -52,6 +52,7 @@ import {
   syncTechnicianParecerToServer,
   updateServerOsNumber,
 } from '../utils/networkSync';
+import { getStockOrderFields } from '../utils/stockOrderFields';
 
 interface MobileTechnicianViewProps {
   user: AuthUser;
@@ -256,7 +257,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
         cdd: eq.cdd || '',
         marca: eq.logomarca || '',
         modelo: eq.modelo || '',
-        osNumber: eq.os || '',
+        osNumber: '',
         situacao: 'EM MANUTENÇÃO (ESTOQUE)',
         parecer: eq.tag_comment || 'AGUARDANDO AVALIAÇÃO TÉCNICA',
         observacoes: eq.tag_comment || '',
@@ -300,23 +301,17 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
       setSelectedItem({ order: item.order });
     } else if (item.stockEq) {
       const newOrd: ServiceOrder = {
+        ...getStockOrderFields(item.stockEq),
         id: `os-${Date.now()}`,
         dataAvaliacao: item.stockEq.data_estoque || getTodayFormatted(),
         dataFinalizacao: '',
-        cdd: item.stockEq.cdd || '',
-        osOrcamento: item.stockEq.os || '',
-        rg: item.stockEq.rg,
-        marca: item.stockEq.logomarca || '',
-        modelo: item.stockEq.modelo || '',
         parecerTecnico: '',
         statusChecklist: 'PENDENTE',
         osReprocesso: '',
         statusOS: 'ABERTA / ENTRADA',
         pecasObservacao: '',
-        referenciaAmbev: item.stockEq.etiqueta || '',
         pecasSelecionadas: [],
         resumoPecas: '',
-        observacoes: item.stockEq.tag_comment ? `[Estoque] ${item.stockEq.tag_comment}` : '',
         situacaoAtual: 'EM ABERTO',
         anexos: [],
         tecnicoResponsavel: user.full_name,
@@ -324,11 +319,9 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
         temperaturaFinal: '',
         historico: [{ at: getNowTimestampPtBr(), action: `Atendido no celular por ${user.full_name}` }],
         estoqueBaixado: [],
-        stockOrigin: true,
-        stockCondicao: item.stockEq.condicao || 'Em manutenção',
       };
       setFormData(newOrd);
-      setOriginalOs(item.stockEq.os || '');
+      setOriginalOs('');
       setSelectedItem({ stockEq: item.stockEq });
     }
   };

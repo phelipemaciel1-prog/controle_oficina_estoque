@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import unicodedata
 import zipfile
@@ -7,9 +8,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from auth import hash_password
-from paths import ensure_tec_directories, get_bundled_resource_dir
+from paths import ensure_tec_directories, get_backup_directory, get_bundled_resource_dir
 
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 CURRENT_SCHEMA_VERSION = 2
 
 DEFAULT_USER_COLUMNS = ["cdd", "rg", "logomarca", "modelo", "etiqueta", "status", "condicao", "data_estoque"]
@@ -51,35 +52,143 @@ def create_sync_snapshot_backup(conn: sqlite3.Connection, actor_name: str, notes
         conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
     except Exception:
         pass
-    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
     fname = f"tec_snapshot_{stamp}.zip"
-    zip_path = Path(paths["backups"]) / fname
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.write(db_path, "banco_de_dados/tec_estoque.db")
-        for folder in ("fotografias", "documentos", "planilhas", "inventarios", "relatorios", "configuracoes", "oficina_anexos", "certs"):
-            fdir = Path(paths["root"]) / folder
-            if fdir.exists():
-                for file in fdir.rglob("*"):
-                    if file.is_file():
-                        zf.write(file, f"{folder}/{file.relative_to(fdir)}")
-        manifest = {
-            "app": "ESTOQUE TEC. MOVIMENTAÇÃO",
-            "version": APP_VERSION,
-            "createdAt": datetime.now(timezone.utc).isoformat(),
-            "createdBy": actor_name,
-            "notes": notes,
-        }
-        zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+    backup_dir = Path(get_backup_directory())
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = backup_dir / fname
+    temp_db_path = backup_dir / f"tmp_snapshot_{stamp}.db"
+    snapshot = sqlite3.connect(str(temp_db_path))
+    try:
+        conn.backup(snapshot)
+    finally:
+        snapshot.close()
+    try:
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(temp_db_path, "banco_de_dados/tec_estoque.db")
+            for folder in ("fotografias", "documentos", "planilhas", "inventarios", "relatorios", "configuracoes", "oficina_anexos", "certs"):
+                fdir = Path(paths["root"]) / folder
+                if fdir.exists():
+                    for file in fdir.rglob("*"):
+                        if file.is_file():
+                            zf.write(file, f"{folder}/{file.relative_to(fdir)}")
+            manifest = {
+                "app": "ESTOQUE TEC. MOVIMENTAÇÃO",
+                "version": APP_VERSION,
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+                "createdBy": actor_name,
+                "notes": notes,
+            }
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+    except Exception:
+        if zip_path.exists():
+            zip_path.unlink()
+        raise
+    finally:
+        temp_db_path.unlink(missing_ok=True)
     size = zip_path.stat().st_size
     now = datetime.now(timezone.utc).isoformat()
     try:
         conn.execute(
             "INSERT INTO backup_history (filename, rel_path, size_bytes, backup_type, created_by, created_at, notes) VALUES (?, ?, ?, 'PRE_MIGRACAO', ?, ?, ?)",
-            (fname, fname, size, actor_name, now, notes),
+            (fname, str(zip_path), size, actor_name, now, notes),
         )
     except Exception:
         pass
     return {"filename": fname, "sizeBytes": size, "createdAt": now}
+
+
+def create_full_backup(
+    conn: sqlite3.Connection,
+    backup_type: str,
+    actor_name: str,
+    notes: str = "",
+) -> dict:
+    paths = ensure_tec_directories()
+    backup_dir = Path(get_backup_directory())
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
+    fname = f"tec_backup_{stamp}_{os.getpid()}.zip"
+    zip_path = backup_dir / fname
+    temp_db_path = backup_dir / f"tmp_{stamp}_{os.getpid()}.db"
+    snapshot = sqlite3.connect(str(temp_db_path))
+    try:
+        conn.backup(snapshot)
+    finally:
+        snapshot.close()
+
+    try:
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(temp_db_path, "banco_de_dados/tec_estoque.db")
+            for folder in (
+                "fotografias",
+                "documentos",
+                "planilhas",
+                "inventarios",
+                "relatorios",
+                "configuracoes",
+                "oficina_anexos",
+                "certs",
+            ):
+                fdir = Path(paths["root"]) / folder
+                if fdir.exists():
+                    for file in fdir.rglob("*"):
+                        if file.is_file():
+                            zf.write(file, f"{folder}/{file.relative_to(fdir)}")
+            manifest = {
+                "app": "ESTOQUE TEC. MOVIMENTAÇÃO",
+                "version": APP_VERSION,
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+                "createdBy": actor_name,
+                "backupType": backup_type,
+                "notes": notes,
+            }
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+    except Exception:
+        if zip_path.exists():
+            zip_path.unlink()
+        raise
+    finally:
+        temp_db_path.unlink(missing_ok=True)
+
+    size = zip_path.stat().st_size
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT INTO backup_history (filename, rel_path, size_bytes, backup_type, created_by, created_at, notes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (fname, str(zip_path), size, backup_type, actor_name, now, notes),
+    )
+    conn.commit()
+    if backup_type == "AUTOMATICO":
+        _apply_backup_retention(conn)
+    return {"filename": fname, "sizeBytes": size, "createdAt": now, "backupType": backup_type}
+
+
+def _apply_backup_retention(conn: sqlite3.Connection) -> None:
+    row = conn.execute("SELECT value_json FROM app_settings WHERE key = 'backup_config'").fetchone()
+    retention = 14
+    if row:
+        try:
+            configured = int(json.loads(row["value_json"]).get("retentionCount", retention))
+            if configured >= 3:
+                retention = min(configured, 60)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+    rows = conn.execute(
+        "SELECT id, filename, rel_path FROM backup_history WHERE backup_type = 'AUTOMATICO' ORDER BY created_at DESC"
+    ).fetchall()
+    for item in rows[retention:]:
+        target = Path(item["rel_path"])
+        if not target.is_absolute():
+            target = Path(ensure_tec_directories()["backups"]) / Path(item["filename"]).name
+        try:
+            if not target.parent.exists():
+                continue
+            if target.exists():
+                target.unlink()
+            conn.execute("DELETE FROM backup_history WHERE id = ?", (item["id"],))
+        except OSError:
+            continue
+    conn.commit()
 
 
 def record_audit_log(

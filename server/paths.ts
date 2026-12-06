@@ -82,6 +82,82 @@ export function ensureTecDirectories(customRoot?: string): TecPaths {
   return paths;
 }
 
+function isWithinDirectory(baseDir: string, candidate: string): boolean {
+  const relative = path.relative(path.resolve(baseDir), path.resolve(candidate));
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+function resolveCanonicalPath(candidate: string): string {
+  let existing = path.resolve(candidate);
+  const missingParts: string[] = [];
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    missingParts.unshift(path.basename(existing));
+    existing = parent;
+  }
+  return path.resolve(fs.realpathSync(existing), ...missingParts);
+}
+
+function validateBackupDirectory(directory: string, paths: TecPaths): string {
+  if (!path.isAbsolute(directory)) {
+    throw new Error('Informe um caminho absoluto para a pasta de backup.');
+  }
+  const canonical = resolveCanonicalPath(directory);
+  if (path.dirname(canonical) === canonical) {
+    throw new Error('Escolha uma pasta específica, não a raiz de uma unidade.');
+  }
+  const isInDataRoot = isWithinDirectory(paths.root, canonical);
+  const isInDefaultBackup = isWithinDirectory(paths.backups, canonical);
+  const containsDataRoot = isWithinDirectory(canonical, paths.root);
+  if ((isInDataRoot && !isInDefaultBackup) || containsDataRoot) {
+    throw new Error('Escolha a pasta padrão de backups ou uma pasta fora de C:\\TEC_Dados para evitar incluir backups dentro dos próprios arquivos.');
+  }
+  return canonical;
+}
+
+export function getBackupDirectory(): string {
+  const paths = ensureTecDirectories();
+  const locationFile = path.join(paths.root, 'backup_location.txt');
+  if (!fs.existsSync(locationFile)) return paths.backups;
+  const configured = fs.readFileSync(locationFile, 'utf8').trim();
+  if (!configured) throw new Error('O caminho configurado para backups está vazio.');
+  return validateBackupDirectory(configured, paths);
+}
+
+export function setBackupDirectory(directory: string): string {
+  const paths = ensureTecDirectories();
+  if (!directory.trim()) throw new Error('Informe a pasta onde os backups serão salvos.');
+  const trimmed = directory.trim();
+  const resolved = validateBackupDirectory(trimmed, paths);
+  fs.mkdirSync(resolved, { recursive: true });
+  const probe = path.join(resolved, `.tec-backup-write-test-${process.pid}-${Date.now()}`);
+  try {
+    fs.writeFileSync(probe, 'ok', { flag: 'wx' });
+  } catch {
+    throw new Error('Não foi possível gravar na pasta selecionada. Verifique o caminho e as permissões do servidor.');
+  } finally {
+    if (fs.existsSync(probe)) fs.unlinkSync(probe);
+  }
+  const locationFile = path.join(paths.root, 'backup_location.txt');
+  const temporary = `${locationFile}.tmp`;
+  fs.writeFileSync(temporary, resolved, 'utf8');
+  fs.renameSync(temporary, locationFile);
+  return resolved;
+}
+
+export function resolveBackupHistoryPath(filename: string, relPath: string): string {
+  const paths = ensureTecDirectories();
+  const storedPath = String(relPath || '');
+  const resolved = path.isAbsolute(storedPath)
+    ? path.resolve(storedPath)
+    : path.resolve(paths.backups, path.basename(filename));
+  if (path.basename(resolved) !== path.basename(filename)) {
+    throw new Error('Caminho de backup inválido.');
+  }
+  return resolved;
+}
+
 export function resolveSafeSubpath(baseDir: string, relativePath: string): string {
   const cleanRel = relativePath.replace(/^([/\\])+/, '');
   const resolved = path.resolve(baseDir, cleanRel);

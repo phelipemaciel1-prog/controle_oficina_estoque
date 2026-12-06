@@ -40,6 +40,7 @@ from database import (
     APP_VERSION,
     ALL_EQUIPMENT_COLUMNS,
     DEFAULT_USER_COLUMNS,
+    create_full_backup,
     create_sync_snapshot_backup,
     get_connection,
     get_db_path,
@@ -49,7 +50,15 @@ from database import (
     sync_equipment_catalogs,
 )
 from https_cert import ensure_local_https_certificate, get_lan_ipv4_addresses
-from paths import ensure_tec_directories, get_app_base_dir, get_bundled_resource_dir, get_tec_paths, resolve_safe_subpath
+from paths import (
+    ensure_tec_directories,
+    get_app_base_dir,
+    get_backup_directory,
+    get_bundled_resource_dir,
+    get_tec_paths,
+    resolve_safe_subpath,
+    set_backup_directory,
+)
 
 import argparse
 
@@ -97,6 +106,11 @@ ensure_tec_directories()
 init_db()
 
 app = FastAPI(title="ESTOQUE TEC. MOVIMENTAÇÃO")
+
+
+@app.get("/api/system/health")
+def system_health():
+    return {"ok": True, "version": APP_VERSION}
 
 
 class SyncManager:
@@ -2039,6 +2053,8 @@ def _get_https_config() -> Dict[str, Any]:
 
 
 def _get_current_version() -> str:
+    if getattr(sys, "frozen", False):
+        return APP_VERSION
     conn = get_connection()
     row = conn.execute("SELECT value_json FROM app_settings WHERE key = 'current_version'").fetchone()
     conn.close()
@@ -2553,6 +2569,13 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
         app_dir = str(get_app_base_dir())
         swap_bat = stage_dir / "aplicar_atualizacao_e_reiniciar.bat"
         pid = os.getpid()
+        update_log = str(Path(paths["logs"]) / "update_swap.log")
+        bat_header = (
+            f'@echo off\r\n'
+            f'cd /d "{stage_dir}"\r\n'
+            f'set "UPDATE_LOG={update_log}"\r\n'
+            f'echo [%DATE% %TIME%] Iniciando aplicacao da atualizacao >> "%UPDATE_LOG%"\r\n'
+        )
         shortcut_cmd = (
             f'if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
             f'  powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath(\'Desktop\') + \'\\ESTOQUE TEC. MOVIMENTACAO.lnk\'); $s.TargetPath = \'{app_dir}\\iniciar_servidor.bat\'; $s.WorkingDirectory = \'{app_dir}\'; if (Test-Path \'{app_dir}\\ControleEstoqueTEC.exe\') {{ $s.IconLocation = \'{app_dir}\\ControleEstoqueTEC.exe,0\' }}; $s.Save()" >nul 2>&1\r\n'
@@ -2563,7 +2586,9 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
             f')\r\n'
         )
         restart_cmd = (
-            f'if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
+            f'if exist "{app_dir}\\iniciar_servidor_silencioso.vbs" (\r\n'
+            f'  start "" wscript.exe "{app_dir}\\iniciar_servidor_silencioso.vbs"\r\n'
+            f') else if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
             f'  start "" "{app_dir}\\iniciar_servidor.bat"\r\n'
             f') else if exist "{app_dir}\\ControleEstoqueTEC.exe" (\r\n'
             f'  start "" "{app_dir}\\ControleEstoqueTEC.exe"\r\n'
@@ -2573,33 +2598,35 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
         )
         if setup_exe_path and setup_exe_path.exists():
             bat_content = (
-                f'@echo off\r\n'
+                bat_header +
                 f'title ESTOQUE TEC - Atualizando Sistema\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
-                f'taskkill /F /PID {pid} >nul 2>&1\r\n'
-                f'taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\n'
+                f'taskkill /F /PID {pid} >> "%UPDATE_LOG%" 2>&1\r\n'
+                f'taskkill /F /IM ControleEstoqueTEC.exe >> "%UPDATE_LOG%" 2>&1\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
-                f'start /wait "" "{setup_exe_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n'
+                f'start /wait "" "{setup_exe_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART >> "%UPDATE_LOG%" 2>&1\r\n'
                 f'{shortcut_cmd}'
                 f'{restart_cmd}'
+                f'echo [%DATE% %TIME%] Atualizacao concluida >> "%UPDATE_LOG%"\r\n'
             )
         else:
             bat_content = (
-                f'@echo off\r\n'
+                bat_header +
                 f'title ESTOQUE TEC - Aplicando Atualizacao Segura\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
-                f'taskkill /F /PID {pid} >nul 2>&1\r\n'
-                f'taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\n'
+                f'taskkill /F /PID {pid} >> "%UPDATE_LOG%" 2>&1\r\n'
+                f'taskkill /F /IM ControleEstoqueTEC.exe >> "%UPDATE_LOG%" 2>&1\r\n'
                 f'timeout /t 2 /nobreak >nul\r\n'
-                f'echo TEST > "{app_dir}\\.__write_test.tmp" 2>nul\r\n'
+                f'echo TEST > "{app_dir}\\.__write_test.tmp" 2>> "%UPDATE_LOG%"\r\n'
                 f'if exist "{app_dir}\\.__write_test.tmp" (\r\n'
                 f'  del "{app_dir}\\.__write_test.tmp" >nul 2>&1\r\n'
-                f'  xcopy /E /I /Y "{staged_app}\\*" "{app_dir}\\" >nul 2>&1\r\n'
+                f'  xcopy /E /I /Y "{staged_app}\\*" "{app_dir}\\" >> "%UPDATE_LOG%" 2>&1\r\n'
                 f') else (\r\n'
-                f'  powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -Wait -ArgumentList \'/c xcopy /E /I /Y \"\"{staged_app}\\*\"\" \"\"{app_dir}\\\\\"\"\'" >nul 2>&1\r\n'
+                f'  powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -Wait -ArgumentList \'/c xcopy /E /I /Y \"\"{staged_app}\\*\"\" \"\"{app_dir}\\\\\"\"\'" >> "%UPDATE_LOG%" 2>&1\r\n'
                 f')\r\n'
                 f'{shortcut_cmd}'
                 f'{restart_cmd}'
+                f'echo [%DATE% %TIME%] Atualizacao concluida >> "%UPDATE_LOG%"\r\n'
             )
         swap_bat.write_text(bat_content, encoding="utf-8")
 
@@ -2640,17 +2667,10 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
         if os.name == "nt":
             def _run_swap() -> None:
                 try:
-                    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-                    subprocess.Popen(
-                        ["cmd.exe", "/c", str(swap_bat)],
-                        creationflags=flags,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        close_fds=True,
-                    )
-                except Exception:
-                    pass
+                    os.startfile(str(swap_bat))
+                    _write_system_log("INFO", "Script de atualização iniciado automaticamente", str(swap_bat))
+                except Exception as exc:
+                    _write_system_log("ERROR", "Falha ao iniciar o script de atualização", str(exc))
             threading.Timer(1.2, _run_swap).start()
 
         return {
@@ -2843,41 +2863,57 @@ def global_search(q: str = "", _user: Dict[str, Any] = Depends(require_any_perm(
 @app.get("/api/backups")
 def list_backups(_user: Dict[str, Any] = Depends(require_perm("view_stock"))):
     conn = get_connection()
-    rows = [dict(r) for r in conn.execute("SELECT * FROM backup_history ORDER BY created_at DESC").fetchall()]
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, filename, size_bytes, backup_type, created_by, created_at, notes FROM backup_history ORDER BY created_at DESC"
+    ).fetchall()]
     conn.close()
     return {"backups": rows}
 
 
+@app.get("/api/backups/location")
+def get_backup_location(_user: Dict[str, Any] = Depends(require_perm("manage_backups"))):
+    try:
+        return {"directory": get_backup_directory()}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.put("/api/backups/location")
+def save_backup_location(payload: Dict[str, Any], _user: Dict[str, Any] = Depends(require_perm("manage_backups"))):
+    try:
+        directory = set_backup_directory(str(payload.get("directory") or ""))
+        return {"ok": True, "directory": directory}
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/backups/create", status_code=201)
 async def create_backup(payload: Dict[str, Any] = None, user: Dict[str, Any] = Depends(require_perm("manage_backups"))):
-    paths = ensure_tec_directories()
-    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    fname = f"tec_backup_{stamp}.zip"
-    zip_path = Path(paths["backups"]) / fname
-    db_path = get_db_path()
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.write(db_path, "banco_de_dados/tec_estoque.db")
-        for folder in ("fotografias", "documentos", "planilhas", "inventarios", "relatorios", "configuracoes", "oficina_anexos"):
-            fdir = Path(paths["root"]) / folder
-            if fdir.exists():
-                for file in fdir.rglob("*"):
-                    if file.is_file():
-                        zf.write(file, f"{folder}/{file.relative_to(fdir)}")
-        manifest = {"app": "ESTOQUE TEC. MOVIMENTAÇÃO", "createdAt": datetime.now(timezone.utc).isoformat(), "createdBy": user["full_name"]}
-        zf.writestr("manifest.json", json.dumps(manifest, indent=2))
-    size = zip_path.stat().st_size
-    now = datetime.now(timezone.utc).isoformat()
     conn = get_connection()
-    conn.execute("INSERT INTO backup_history (filename, rel_path, size_bytes, backup_type, created_by, created_at, notes) VALUES (?, ?, ?, 'MANUAL', ?, ?, ?)", (fname, fname, size, user["full_name"], now, (payload or {}).get("notes", "")))
-    conn.commit()
-    conn.close()
-    await ws_manager.broadcast("backups", "create", fname, user["full_name"])
-    return {"filename": fname, "sizeBytes": size, "createdAt": now}
+    try:
+        result = create_full_backup(conn, "MANUAL", user["full_name"], str((payload or {}).get("notes", "")))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Falha ao criar backup completo: {exc}") from exc
+    finally:
+        conn.close()
+    await ws_manager.broadcast("backups", "create", result["filename"], user["full_name"])
+    return result
 
 
 @app.get("/api/backups/{filename}/download")
 def download_backup(filename: str, _user: Dict[str, Any] = Depends(require_perm("manage_backups"))):
-    abs_path = Path(get_tec_paths()["backups"]) / Path(filename).name
+    safe_name = Path(filename).name
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT filename, rel_path FROM backup_history WHERE filename = ? ORDER BY created_at DESC LIMIT 1",
+        (safe_name,),
+    ).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Backup não encontrado.")
+    abs_path = Path(row["rel_path"])
+    if not abs_path.is_absolute():
+        abs_path = Path(get_tec_paths()["backups"]) / safe_name
     if not abs_path.exists():
         raise HTTPException(status_code=404, detail="Backup não encontrado.")
     return FileResponse(str(abs_path), media_type="application/zip", filename=abs_path.name)
@@ -2897,15 +2933,29 @@ async def inspect_backup(file: UploadFile = File(...), _user: Dict[str, Any] = D
 @app.post("/api/backups/restore")
 async def restore_backup(file: UploadFile = File(...), user: Dict[str, Any] = Depends(require_perm("manage_backups"))):
     raw = await file.read()
+    safety_conn = get_connection()
+    try:
+        create_full_backup(
+            safety_conn,
+            "MANUAL",
+            user["full_name"],
+            f"Backup automático pré-restauração ({Path(file.filename or 'backup.zip').name})",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Falha ao criar backup de segurança pré-restauração: {exc}") from exc
+    finally:
+        safety_conn.close()
     paths = ensure_tec_directories()
     db_path = get_db_path()
     with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+        if "banco_de_dados/tec_estoque.db" not in zf.namelist():
+            raise HTTPException(status_code=400, detail="Backup inválido: banco de dados ausente.")
         db_path.write_bytes(zf.read("banco_de_dados/tec_estoque.db"))
         for member in zf.infolist():
             if member.is_dir():
                 continue
             top = member.filename.split("/")[0]
-            if top in ("fotografias", "documentos", "planilhas", "inventarios", "relatorios", "configuracoes", "oficina_anexos"):
+            if top in ("fotografias", "documentos", "planilhas", "inventarios", "relatorios", "configuracoes", "oficina_anexos", "certs"):
                 target = Path(paths["root"]) / member.filename
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(zf.read(member.filename))
@@ -3458,6 +3508,59 @@ def open_browser_later():
     threading.Timer(1.5, lambda: webbrowser.open(f"http://localhost:{PORT}")).start()
 
 
+def _write_system_log(level: str, message: str, details: str = "") -> None:
+    try:
+        paths = ensure_tec_directories()
+        log_path = Path(paths["logs"]) / f"tec-{date.today().isoformat()}.log"
+        line = f"[{datetime.now(timezone.utc).isoformat()}] [{level}] {message}"
+        if details:
+            line += f" {details}"
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(line + "\n")
+    except OSError as exc:
+        if sys.stderr is not None:
+            print(f"[{level}] {message}; falha ao gravar log: {exc}", file=sys.stderr)
+
+
+def _backup_scheduler_loop() -> None:
+    while True:
+        conn = None
+        try:
+            conn = get_connection()
+            row = conn.execute("SELECT value_json FROM app_settings WHERE key = 'backup_config'").fetchone()
+            if row:
+                config = json.loads(row["value_json"])
+                now = datetime.now()
+                today = now.date().isoformat()
+                if config.get("autoDailyEnabled") and config.get("lastAutoBackupDate") != today:
+                    target_time = datetime.strptime(str(config.get("autoHour", "23:00")), "%H:%M").time()
+                    if now.time() >= target_time:
+                        create_full_backup(conn, "AUTOMATICO", "Agendador Diário", "Backup automático diário")
+                        config["lastAutoBackupDate"] = today
+                        conn.execute(
+                            "UPDATE app_settings SET value_json = ?, updated_at = ? WHERE key = 'backup_config'",
+                            (json.dumps(config), datetime.now(timezone.utc).isoformat()),
+                        )
+                        conn.commit()
+        except Exception as exc:
+            _write_system_log("ERROR", "Falha no agendador de backup automático", str(exc))
+        finally:
+            if conn is not None:
+                conn.close()
+        time.sleep(60)
+
+
+def _write_active_port() -> None:
+    try:
+        paths = ensure_tec_directories()
+        port_file = Path(paths["configuracoes"]) / "server_port.txt"
+        temporary = port_file.with_suffix(".txt.tmp")
+        temporary.write_text(str(PORT), encoding="utf-8")
+        temporary.replace(port_file)
+    except OSError as exc:
+        _write_system_log("WARN", "Não foi possível registrar a porta do servidor", str(exc))
+
+
 def _start_https_parallel_thread():
     https_cfg = _get_https_config()
     if not https_cfg["enabled"] or https_cfg["port"] == PORT:
@@ -3481,6 +3584,8 @@ def _start_https_parallel_thread():
 
 if __name__ == "__main__":
     atexit.register(_stop_remote_tunnel)
+    _write_active_port()
+    threading.Thread(target=_backup_scheduler_loop, name="backup-scheduler", daemon=True).start()
     _start_https_parallel_thread()
     if _get_remote_tunnel_config().get("autoStart"):
         threading.Thread(target=lambda: _start_remote_tunnel(PORT), daemon=True).start()

@@ -110,6 +110,7 @@ export interface ServiceOrder {
   estoqueBaixado?: string[];
   stockOrigin?: boolean;
   stockCondicao?: string;
+  integratedSources?: ServiceOrder[];
 }
 
 export interface ThemeColors {

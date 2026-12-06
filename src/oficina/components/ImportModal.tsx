@@ -2,11 +2,28 @@ import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import { ServiceOrder, AppConfig, getTodayFormatted, formatDateDDMMYYYY, isOrderCompleted } from '../types';
 import { X, Upload, Download, FileSpreadsheet, Check, AlertCircle } from 'lucide-react';
+import {
+  findOrderBudgetDuplicates,
+  getOrderMergeConflicts,
+  orderRgsConflict,
+} from '../utils/orderIntegration';
+
+export interface OrderIntegrationPlan {
+  incomingOrder: ServiceOrder;
+  targetId: string;
+}
+
+interface ImportDuplicate {
+  incomingOrder: ServiceOrder;
+  candidates: ServiceOrder[];
+}
+
+type DuplicateDecision = { action: 'integrate'; targetId: string } | { action: 'skip' };
 
 interface ImportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onImport: (orders: ServiceOrder[], mode: 'append' | 'replace') => void;
+  onImport: (orders: ServiceOrder[], mode: 'append' | 'replace', integrations: OrderIntegrationPlan[]) => void;
   existingOrders: ServiceOrder[];
   config: AppConfig;
   partsList: string[];
@@ -37,6 +54,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   partsList,
 }) => {
   const [parsedOrders, setParsedOrders] = useState<ServiceOrder[]>([]);
+  const [duplicateRows, setDuplicateRows] = useState<ImportDuplicate[]>([]);
+  const [duplicateDecisions, setDuplicateDecisions] = useState<Record<string, DuplicateDecision>>({});
   const [skippedDuplicates, setSkippedDuplicates] = useState(0);
   const [fileName, setFileName] = useState('');
   const [csvText, setCsvText] = useState('');
@@ -150,8 +169,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     XLSX.writeFile(wb, 'modelo_controle_oficina_tec_mov.xlsx');
   };
 
-  const rowsToOrders = (rows: unknown[][], mode: 'append' | 'replace'): { orders: ServiceOrder[]; dups: number } => {
-    if (!rows || rows.length === 0) return { orders: [], dups: 0 };
+  const rowsToOrders = (
+    rows: unknown[][],
+    mode: 'append' | 'replace'
+  ): { orders: ServiceOrder[]; dups: number; duplicates: ImportDuplicate[] } => {
+    if (!rows || rows.length === 0) return { orders: [], dups: 0, duplicates: [] };
 
     let headerIdx = -1;
     for (let r = 0; r < Math.min(rows.length, 10); r++) {
@@ -161,7 +183,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         break;
       }
     }
-    if (headerIdx === -1) return { orders: [], dups: 0 };
+    if (headerIdx === -1) return { orders: [], dups: 0, duplicates: [] };
 
     const headers = (rows[headerIdx] || []).map(h => normalizeHeader(formatExcelCell(h)));
     const findCol = (aliases: string[]): number => {
@@ -190,14 +212,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const colObs = findCol(['observacoes', 'observacao', 'obs']);
 
     const seenOrcs = new Set<string>();
-    if (config.bloquearOsDuplicada && mode === 'append') {
-      for (const o of existingOrders) {
-        const key = (o.osOrcamento || '').trim().toUpperCase();
-        if (key) seenOrcs.add(key);
-      }
-    }
-
     const results: ServiceOrder[] = [];
+    const duplicates: ImportDuplicate[] = [];
     let dups = 0;
 
     for (let r = headerIdx + 1; r < rows.length; r++) {
@@ -216,13 +232,6 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       if (!osOrcamento && !osReprocesso && !rg && !cdd) continue;
 
       const orcKey = osOrcamento.trim().toUpperCase();
-      if (config.bloquearOsDuplicada && orcKey) {
-        if (seenOrcs.has(orcKey)) {
-          dups++;
-          continue;
-        }
-        seenOrcs.add(orcKey);
-      }
 
       const resumoPecas = getVal(colResumo);
       const pecasObs = getVal(colPecasObs);
@@ -263,16 +272,32 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         order.situacaoAtual = 'CONCLUIDO';
       }
 
+      if (config.bloquearOsDuplicada && orcKey) {
+        if (mode === 'append') {
+          const candidates = findOrderBudgetDuplicates([...existingOrders, ...results], order);
+          if (candidates.length > 0) {
+            duplicates.push({ incomingOrder: order, candidates });
+            continue;
+          }
+        } else if (seenOrcs.has(orcKey)) {
+          dups++;
+          continue;
+        }
+        seenOrcs.add(orcKey);
+      }
+
       results.push(order);
     }
 
-    return { orders: results, dups };
+    return { orders: results, dups, duplicates };
   };
 
   const applyRows = (rows: unknown[][], mode: 'append' | 'replace') => {
-    const { orders, dups } = rowsToOrders(rows, mode);
+    const { orders, dups, duplicates } = rowsToOrders(rows, mode);
     setSkippedDuplicates(dups);
-    if (orders.length === 0) {
+    setDuplicateRows(duplicates);
+    setDuplicateDecisions({});
+    if (orders.length === 0 && duplicates.length === 0) {
       setErrorMsg(
         dups > 0
           ? `Todas as ${dups} linhas encontradas já existem cadastradas (OS duplicada bloqueada).`
@@ -310,6 +335,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         console.error(err);
         setErrorMsg('Erro ao ler a planilha XLSX/CSV. Verifique se o arquivo não está corrompido.');
         setParsedOrders([]);
+        setDuplicateRows([]);
+        setDuplicateDecisions({});
       }
     };
     reader.readAsArrayBuffer(file);
@@ -321,6 +348,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     if (!text.trim()) {
       if (!fileName) {
         setParsedOrders([]);
+        setDuplicateRows([]);
+        setDuplicateDecisions({});
         setLastRawRows(null);
       }
       return;
@@ -329,6 +358,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
     if (lines.length < 2) {
       setParsedOrders([]);
+      setDuplicateRows([]);
+      setDuplicateDecisions({});
       return;
     }
 
@@ -348,16 +379,34 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   };
 
   const handleProcessImport = () => {
-    if (parsedOrders.length === 0) {
+    const unresolvedDuplicates = duplicateRows.filter(
+      ({ incomingOrder }) => !duplicateDecisions[incomingOrder.id]
+    );
+    if (unresolvedDuplicates.length > 0) {
+      setErrorMsg('Revise cada OS duplicada: escolha uma integração segura ou marque para ignorar.');
+      return;
+    }
+
+    const integrations = duplicateRows.flatMap(({ incomingOrder }) => {
+      const decision = duplicateDecisions[incomingOrder.id];
+      return decision?.action === 'integrate'
+        ? [{ incomingOrder, targetId: decision.targetId }]
+        : [];
+    });
+    if (parsedOrders.length === 0 && integrations.length === 0) {
       setErrorMsg('Selecione um arquivo .xlsx / .csv válido ou cole os dados com cabeçalho.');
       return;
     }
 
-    onImport(parsedOrders, importMode);
-    setSuccessMsg(`${parsedOrders.length} ordens de serviço importadas com sucesso!`);
+    onImport(parsedOrders, importMode, integrations);
+    setSuccessMsg(
+      `${parsedOrders.length} OS importada(s); ${integrations.length} duplicata(s) integrada(s).`
+    );
     setTimeout(() => {
       setSuccessMsg('');
       setParsedOrders([]);
+      setDuplicateRows([]);
+      setDuplicateDecisions({});
       setLastRawRows(null);
       setSkippedDuplicates(0);
       setFileName('');
@@ -365,6 +414,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       onClose();
     }, 1200);
   };
+
+  const canProcessImport =
+    (parsedOrders.length > 0 ||
+      duplicateRows.some(
+        ({ incomingOrder }) => duplicateDecisions[incomingOrder.id]?.action === 'integrate'
+      )) &&
+    duplicateRows.every(({ incomingOrder }) => Boolean(duplicateDecisions[incomingOrder.id]));
 
   return (
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -380,7 +436,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             <div>
               <h3 className="text-lg font-bold">Importar Planilha (XLSX / XLS / CSV)</h3>
               <p className="text-xs text-emerald-300">
-                Baixe o modelo em Excel para preencher ou importe sua planilha (OS duplicadas são ignoradas)
+                Baixe o modelo em Excel para preencher ou importe sua planilha; OS duplicadas podem ser revisadas e integradas sem apagar a origem.
               </p>
             </div>
           </div>
@@ -494,8 +550,97 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   {parsedOrders.length} OS prontas
                 </span>
               )}
+              {duplicateRows.length > 0 && (
+                <span className="text-xs font-bold bg-sky-100 text-sky-800 px-3 py-1 rounded-lg">
+                  {duplicateRows.length} duplicata(s) para revisar
+                </span>
+              )}
             </div>
           </div>
+
+          {duplicateRows.length > 0 && (
+            <section className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/60 p-4 dark:border-sky-900 dark:bg-sky-950/20">
+              <div>
+                <h4 className="text-sm font-bold text-sky-900 dark:text-sky-200">OS duplicadas encontradas</h4>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                  Revise os valores antes de integrar. Conflitos mantêm a versão original disponível; RGs preenchidos e diferentes bloqueiam a integração.
+                </p>
+              </div>
+              {duplicateRows.map(({ incomingOrder, candidates }) => {
+                const decision = duplicateDecisions[incomingOrder.id];
+                const selectedTargetId = decision?.action === 'integrate' ? decision.targetId : '';
+                const selectedTarget = candidates.find((candidate) => candidate.id === selectedTargetId);
+                const conflicts = selectedTarget
+                  ? getOrderMergeConflicts(selectedTarget, incomingOrder)
+                  : [];
+                return (
+                  <div key={incomingOrder.id} className="space-y-2 rounded-lg border border-sky-200 bg-white p-3 dark:border-sky-900 dark:bg-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <strong>Planilha: OS {incomingOrder.osOrcamento || '-'} · RG {incomingOrder.rg || 'não informado'}</strong>
+                      <span className={decision?.action === 'integrate' ? 'font-semibold text-emerald-700 dark:text-emerald-300' : decision?.action === 'skip' ? 'font-semibold text-slate-500' : 'font-semibold text-amber-700 dark:text-amber-300'}>
+                        {decision?.action === 'integrate' ? 'Será integrada' : decision?.action === 'skip' ? 'Marcada para ignorar' : 'Decisão necessária'}
+                      </span>
+                    </div>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold text-slate-500">OS já cadastrada para integrar</span>
+                      <select
+                        value={selectedTargetId}
+                        onChange={(event) => {
+                          const targetId = event.target.value;
+                          setDuplicateDecisions((previous) => {
+                            const next = { ...previous };
+                            if (targetId) next[incomingOrder.id] = { action: 'integrate', targetId };
+                            else delete next[incomingOrder.id];
+                            return next;
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <option value="">Escolher destino ou marcar para ignorar</option>
+                        {candidates.map((candidate) => {
+                          const rgMismatch = orderRgsConflict(candidate, incomingOrder);
+                          return (
+                            <option key={candidate.id} value={candidate.id} disabled={rgMismatch}>
+                              OS {candidate.osOrcamento || '-'} · RG {candidate.rg || 'não informado'} · {candidate.cdd || '-'}
+                              {rgMismatch ? ' (RG divergente — bloqueada)' : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </label>
+                    {selectedTarget && (
+                      <div className="space-y-1 rounded-lg bg-slate-50 p-2 text-[11px] dark:bg-slate-800/70">
+                        {conflicts.length > 0 ? (
+                          conflicts.map((conflict) => (
+                            <p key={conflict.field}>
+                              <strong>{conflict.label}:</strong> atual “{conflict.existingValue}” · planilha “{conflict.incomingValue}”
+                            </p>
+                          ))
+                        ) : (
+                          <p>Sem conflitos entre valores preenchidos; os campos vazios serão complementados.</p>
+                        )}
+                        <p className="pt-1 text-slate-500">
+                          Origem preservada com {incomingOrder.historico?.length || 0} entradas de histórico e {incomingOrder.anexos?.length || 0} anexos.
+                        </p>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDuplicateDecisions((previous) => ({
+                          ...previous,
+                          [incomingOrder.id]: { action: 'skip' },
+                        }))
+                      }
+                      className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      Ignorar esta duplicata
+                    </button>
+                  </div>
+                );
+              })}
+            </section>
+          )}
 
           <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-100 dark:border-slate-800">
             <button
@@ -508,12 +653,12 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             <button
               type="button"
               onClick={handleProcessImport}
-              disabled={parsedOrders.length === 0}
+              disabled={!canProcessImport}
               style={{ backgroundColor: 'var(--tec-button-bg)' }}
               className="px-6 py-2.5 hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold shadow-md transition flex items-center space-x-1.5"
             >
               <Upload className="w-4 h-4" />
-              <span>Importar ({parsedOrders.length})</span>
+              <span>Importar {parsedOrders.length} · Integrar {duplicateRows.filter(({ incomingOrder }) => duplicateDecisions[incomingOrder.id]?.action === 'integrate').length}</span>
             </button>
           </div>
         </div>

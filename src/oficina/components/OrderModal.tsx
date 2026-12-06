@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { apiFetch } from '../../lib/api';
+import type { Equipment } from '../../types';
 import {
   ServiceOrder,
   AppConfig,
@@ -14,6 +16,8 @@ import {
   parseBrDateToDate,
   isOrderCompleted,
 } from '../types';
+import { findOrderBudgetDuplicates, normalizeOrderRg } from '../utils/orderIntegration';
+import { getStockOrderFields, type StockOrderFields } from '../utils/stockOrderFields';
 import {
   buildAttachmentFileName,
   saveAttachmentFile,
@@ -50,6 +54,7 @@ interface OrderModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (order: ServiceOrder) => void;
+  onRequestMerge: (order: ServiceOrder, candidates: ServiceOrder[]) => void;
   initialOrder?: ServiceOrder | null;
   existingOrders: ServiceOrder[];
   partsList: string[];
@@ -74,10 +79,15 @@ function mergeOptions(list: string[], currentValue?: string): string[] {
   return [clean, ...list];
 }
 
+function normalizeStockLookupRg(value: string): string {
+  return value.trim().replace(/[^a-z0-9]/gi, '').toUpperCase();
+}
+
 export const OrderModal: React.FC<OrderModalProps> = ({
   isOpen,
   onClose,
   onSave,
+  onRequestMerge,
   initialOrder,
   existingOrders,
   partsList,
@@ -126,9 +136,27 @@ export const OrderModal: React.FC<OrderModalProps> = ({
   const [dragOverSlot, setDragOverSlot] = useState<AttachmentSlotKey | 'ZONE' | null>(null);
   const [targetPasteSlot, setTargetPasteSlot] = useState<AttachmentSlotKey>('EQUIP');
   const [linkedFolderName, setLinkedFolderName] = useState<string>('');
+  const [stockLookupStatus, setStockLookupStatus] = useState<{
+    rg: string;
+    state: 'idle' | 'loading' | 'found' | 'not-found' | 'error';
+    message?: string;
+  }>({ rg: '', state: 'idle' });
+  const stockLookupSequenceRef = useRef(0);
+  const [stockAutoFill, setStockAutoFill] = useState<{
+    rg: string;
+    values: Partial<
+      Pick<
+        StockOrderFields,
+        'cdd' | 'marca' | 'modelo' | 'referenciaAmbev' | 'observacoes' | 'stockOrigin' | 'stockCondicao'
+      >
+    >;
+  } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
+      stockLookupSequenceRef.current += 1;
+      setStockAutoFill(null);
+      setStockLookupStatus({ rg: '', state: 'idle' });
       setPartSearch('');
       setErrorMsg('');
       setAttachNotice('');
@@ -138,6 +166,20 @@ export const OrderModal: React.FC<OrderModalProps> = ({
         .then(h => setLinkedFolderName(h?.name || ''))
         .catch(() => setLinkedFolderName(''));
       if (initialOrder) {
+        if (!existingOrders.some((order) => order.id === initialOrder.id) && initialOrder.stockOrigin) {
+          setStockAutoFill({
+            rg: normalizeOrderRg(initialOrder.rg),
+            values: {
+              cdd: initialOrder.cdd,
+              marca: initialOrder.marca,
+              modelo: initialOrder.modelo,
+              referenciaAmbev: initialOrder.referenciaAmbev,
+              observacoes: initialOrder.observacoes,
+              stockOrigin: initialOrder.stockOrigin,
+              stockCondicao: initialOrder.stockCondicao,
+            },
+          });
+        }
         const parsedParts =
           initialOrder.pecasSelecionadas && initialOrder.pecasSelecionadas.length > 0
             ? initialOrder.pecasSelecionadas
@@ -195,6 +237,125 @@ export const OrderModal: React.FC<OrderModalProps> = ({
   );
 
   const features = useMemo(() => getEffectiveFeatures(config), [config]);
+
+  const handleRgChange = (rg: string) => {
+    stockLookupSequenceRef.current += 1;
+    setStockLookupStatus({ rg: '', state: 'idle' });
+    const previousAutoFill = stockAutoFill;
+    if (previousAutoFill && normalizeOrderRg(rg) !== previousAutoFill.rg) {
+      setStockAutoFill(null);
+    }
+    setFormData((current) => {
+      const next = { ...current, rg };
+      if (previousAutoFill && normalizeOrderRg(rg) !== previousAutoFill.rg) {
+        const values = previousAutoFill.values;
+        if (values.cdd && next.cdd === values.cdd) next.cdd = '';
+        if (values.marca && next.marca === values.marca) next.marca = '';
+        if (values.modelo && next.modelo === values.modelo) next.modelo = '';
+        if (values.referenciaAmbev && next.referenciaAmbev === values.referenciaAmbev) {
+          next.referenciaAmbev = '';
+        }
+        if (values.observacoes && next.observacoes === values.observacoes) next.observacoes = '';
+        if (values.stockCondicao && next.stockCondicao === values.stockCondicao) next.stockCondicao = '';
+        if (values.stockOrigin && next.stockOrigin === values.stockOrigin) next.stockOrigin = undefined;
+      }
+      return next;
+    });
+  };
+
+  const handleRgBlur = async () => {
+    const rg = formData.rg.trim();
+    const normalizedRg = normalizeOrderRg(rg);
+    if (
+      !normalizedRg ||
+      existingOrders.some((order) => order.id === formData.id) ||
+      (stockLookupStatus.state === 'found' && normalizeOrderRg(stockLookupStatus.rg) === normalizedRg)
+    ) {
+      return;
+    }
+
+    const requestId = ++stockLookupSequenceRef.current;
+    setStockLookupStatus({ rg, state: 'loading' });
+    try {
+      const response = await apiFetch<{ found: boolean; equipment: Equipment | null }>(
+        `/api/scanner/lookup?code=${encodeURIComponent(rg)}`
+      );
+      if (requestId !== stockLookupSequenceRef.current) return;
+      if (
+        !response.found ||
+        !response.equipment ||
+        normalizeStockLookupRg(response.equipment.rg) !== normalizeStockLookupRg(rg)
+      ) {
+        setStockLookupStatus({
+          rg,
+          state: 'not-found',
+          message: 'RG não localizado no estoque. A OS de orçamento continua sem preenchimento.',
+        });
+        return;
+      }
+
+      const stockFields = getStockOrderFields(response.equipment);
+      const autoFilledValues: Partial<
+        Pick<
+          StockOrderFields,
+          'cdd' | 'marca' | 'modelo' | 'referenciaAmbev' | 'observacoes' | 'stockOrigin' | 'stockCondicao'
+        >
+      > = {};
+      if (!formData.cdd.trim() && stockFields.cdd) autoFilledValues.cdd = stockFields.cdd;
+      if (!formData.marca.trim() && stockFields.marca) autoFilledValues.marca = stockFields.marca;
+      if (!formData.modelo.trim() && stockFields.modelo) autoFilledValues.modelo = stockFields.modelo;
+      if (!formData.referenciaAmbev.trim() && stockFields.referenciaAmbev) {
+        autoFilledValues.referenciaAmbev = stockFields.referenciaAmbev;
+      }
+      if (!formData.observacoes.trim() && stockFields.observacoes) {
+        autoFilledValues.observacoes = stockFields.observacoes;
+      }
+      if (!formData.stockCondicao?.trim() && stockFields.stockCondicao) {
+        autoFilledValues.stockCondicao = stockFields.stockCondicao;
+      }
+      if (!formData.stockOrigin) autoFilledValues.stockOrigin = true;
+      setFormData((current) => {
+        if (normalizeOrderRg(current.rg) !== normalizedRg) return current;
+        const next = { ...current };
+        if (!next.cdd.trim() && stockFields.cdd) {
+          next.cdd = stockFields.cdd;
+        }
+        if (!next.marca.trim() && stockFields.marca) {
+          next.marca = stockFields.marca;
+        }
+        if (!next.modelo.trim() && stockFields.modelo) {
+          next.modelo = stockFields.modelo;
+        }
+        if (!next.referenciaAmbev.trim() && stockFields.referenciaAmbev) {
+          next.referenciaAmbev = stockFields.referenciaAmbev;
+        }
+        if (!next.observacoes.trim() && stockFields.observacoes) {
+          next.observacoes = stockFields.observacoes;
+        }
+        if (!next.stockCondicao?.trim() && stockFields.stockCondicao) {
+          next.stockCondicao = stockFields.stockCondicao;
+        }
+        if (!next.stockOrigin) {
+          next.stockOrigin = true;
+        }
+        return next;
+      });
+      setStockAutoFill({ rg: normalizedRg, values: autoFilledValues });
+      setStockLookupStatus({
+        rg,
+        state: 'found',
+        message:
+          'Dados cadastrais do estoque carregados pelo RG. A OS de orçamento deve ser informada manualmente ou importada.',
+      });
+    } catch (error) {
+      if (requestId !== stockLookupSequenceRef.current) return;
+      setStockLookupStatus({
+        rg,
+        state: 'error',
+        message: error instanceof Error ? error.message : 'Falha ao consultar o estoque.',
+      });
+    }
+  };
 
   const rgHistoryInfo = useMemo(() => {
     const cleanRg = (formData.rg || '').trim().toUpperCase();
@@ -366,22 +527,38 @@ export const OrderModal: React.FC<OrderModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const order = buildFinalOrder(false);
+    const budgetDuplicates = config.bloquearOsDuplicada
+      ? findOrderBudgetDuplicates(existingOrders, order)
+      : [];
+    if (budgetDuplicates.length > 0) {
+      onRequestMerge(order, budgetDuplicates);
+      return;
+    }
     const dupErr = validateDuplicates();
     if (dupErr) {
       setErrorMsg(dupErr);
       return;
     }
-    onSave(buildFinalOrder(false));
+    onSave(order);
     onClose();
   };
 
   const handleSaveAndConclude = () => {
+    const order = buildFinalOrder(true);
+    const budgetDuplicates = config.bloquearOsDuplicada
+      ? findOrderBudgetDuplicates(existingOrders, order)
+      : [];
+    if (budgetDuplicates.length > 0) {
+      onRequestMerge(order, budgetDuplicates);
+      return;
+    }
     const dupErr = validateDuplicates();
     if (dupErr) {
       setErrorMsg(dupErr);
       return;
     }
-    onSave(buildFinalOrder(true));
+    onSave(order);
     onClose();
   };
 
@@ -661,11 +838,30 @@ export const OrderModal: React.FC<OrderModalProps> = ({
                 type="text"
                 disabled={!canEdit}
                 value={formData.rg}
-                onChange={e => setFormData({ ...formData, rg: e.target.value })}
+                onChange={e => handleRgChange(e.target.value)}
+                onBlur={handleRgBlur}
                 className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-70"
                 placeholder="Ex: 2210207360091-4"
                 required
               />
+              {stockLookupStatus.state !== 'idle' &&
+                normalizeOrderRg(stockLookupStatus.rg) === normalizeOrderRg(formData.rg) && (
+                  <p
+                    className={`mt-1 text-[11px] ${
+                      stockLookupStatus.state === 'error'
+                        ? 'text-red-600 dark:text-red-400'
+                        : stockLookupStatus.state === 'not-found'
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : stockLookupStatus.state === 'loading'
+                            ? 'text-blue-700 dark:text-blue-300'
+                            : 'text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {stockLookupStatus.state === 'loading'
+                      ? 'Buscando dados do estoque pelo RG...'
+                      : stockLookupStatus.message}
+                  </p>
+                )}
               {features.rgHistory && rgHistoryInfo.count > 0 && (
                 <div
                   className={`mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center justify-between gap-2 ${
@@ -1048,6 +1244,49 @@ export const OrderModal: React.FC<OrderModalProps> = ({
               })}
             </div>
           </div>
+
+          {(formData.integratedSources || []).length > 0 && (
+            <section className="space-y-2 rounded-2xl border border-sky-200 bg-sky-50/60 p-4 dark:border-sky-900 dark:bg-sky-950/20">
+              <h4 className="text-sm font-bold text-sky-900 dark:text-sky-200">
+                Registros de origem integrados ({formData.integratedSources?.length})
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Os dados originais continuam guardados. Anexos permanecem associados ao ID da OS de origem.
+              </p>
+              {formData.integratedSources?.map((source) => (
+                <details key={source.id} className="rounded-lg border border-sky-200 bg-white p-3 dark:border-sky-900 dark:bg-slate-900">
+                  <summary className="cursor-pointer text-xs font-semibold">
+                    OS {source.osOrcamento || '-'} · RG {source.rg || '-'} · {source.cdd || '-'}
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    {(source.anexos || []).length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {source.anexos?.map((attachment) => (
+                          <button
+                            key={`${source.id}-${attachment.slot}-${attachment.fileName}`}
+                            type="button"
+                            onClick={() => onOpenAttachment(source.id, attachment)}
+                            className="inline-flex items-center gap-1 rounded border border-indigo-200 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                          >
+                            <Eye className="h-3 w-3" />
+                            {attachment.fileName}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <details>
+                      <summary className="cursor-pointer text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        Ver todos os campos e histórico originais
+                      </summary>
+                      <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-100 p-2 text-[10px] dark:bg-slate-800">
+                        {JSON.stringify(source, null, 2)}
+                      </pre>
+                    </details>
+                  </div>
+                </details>
+              ))}
+            </section>
+          )}
 
           {/* Multi-Select Parts Selection */}
           <div className="border border-slate-200 dark:border-slate-800 rounded-2xl p-4 bg-slate-50/50 dark:bg-slate-800/30">

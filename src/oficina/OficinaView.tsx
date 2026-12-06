@@ -53,13 +53,21 @@ import {
   ORDERS_STORAGE_KEY,
   PARTS_STORAGE_KEY,
 } from './utils/storageMigration';
+import {
+  findOrderBudgetDuplicates,
+  mergeDuplicateOrder,
+  orderRgsConflict,
+  removeOrdersAndRestoreSources,
+} from './utils/orderIntegration';
+import { getStockOrderFields } from './utils/stockOrderFields';
 import { AttachmentViewerModal } from './components/AttachmentViewerModal';
 import { AttachmentsFolderModal } from './components/AttachmentsFolderModal';
 import { BackupModal } from './components/BackupModal';
 import { CompletedTableView } from './components/CompletedTableView';
 import { DashboardView } from './components/DashboardView';
 import { EquipmentHistoryModal } from './components/EquipmentHistoryModal';
-import { ImportModal } from './components/ImportModal';
+import { ImportModal, type OrderIntegrationPlan } from './components/ImportModal';
+import { OrderMergeReviewModal } from './components/OrderMergeReviewModal';
 import { OrderModal } from './components/OrderModal';
 import { OSSummaryModal } from './components/OSSummaryModal';
 import { PartsCatalogView } from './components/PartsCatalogView';
@@ -85,6 +93,11 @@ interface OficinaViewProps {
 type OficinaSubTab = 'open' | 'completed' | 'catalog' | 'dashboard';
 
 const SYNC_TS_KEY = 'c_oficina_server_updated_at';
+
+interface PendingOrderMerge {
+  sourceOrder: ServiceOrder;
+  candidates: ServiceOrder[];
+}
 
 function normalizeRgKey(val: string): string {
   return String(val || '').trim().toUpperCase();
@@ -171,6 +184,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     confirmLabel: string;
     onConfirm: () => void;
   } | null>(null);
+  const [pendingOrderMerge, setPendingOrderMerge] = useState<PendingOrderMerge | null>(null);
 
   const isAdmin = user.role === 'ADMINISTRADOR';
   const canCreateOs = isAdmin || user.permissions.includes('create_os');
@@ -431,6 +445,14 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     if (exists && !canEditOs) return;
     if (!exists && !canCreateOs && !(user.role === 'TECNICO' && order.stockOrigin)) return;
 
+    const duplicateCandidates = config.bloquearOsDuplicada
+      ? findOrderBudgetDuplicates(orders, order)
+      : [];
+    if (duplicateCandidates.length > 0) {
+      setPendingOrderMerge({ sourceOrder: order, candidates: duplicateCandidates });
+      return;
+    }
+
     const existing = orders.find((o) => o.id === order.id);
     const oldOs = (existing?.osOrcamento || '').trim();
     const newOs = (order.osOrcamento || '').trim();
@@ -490,6 +512,68 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     }
   };
 
+  const handleConfirmOrderMerge = (targetId: string) => {
+    if (!pendingOrderMerge) return;
+    const target = orders.find((order) => order.id === targetId);
+    if (!target || orderRgsConflict(target, pendingOrderMerge.sourceOrder)) {
+      setToastMsg('A OS principal mudou ou o RG diverge; a integração foi cancelada sem alterar registros.');
+      setPendingOrderMerge(null);
+      return;
+    }
+
+    const mergedTarget = mergeDuplicateOrder(
+      target,
+      pendingOrderMerge.sourceOrder,
+      getNowTimestampPtBr(),
+      user.full_name
+    );
+    setOrders((previous) =>
+      previous
+        .filter((order) => order.id !== pendingOrderMerge.sourceOrder.id)
+        .map((order) => (order.id === targetId ? mergedTarget : order))
+    );
+    setToastMsg(
+      `OS ${pendingOrderMerge.sourceOrder.osOrcamento || ''} integrada sem apagar os dados de origem.`
+    );
+    setPendingOrderMerge(null);
+    setIsOrderModalOpen(false);
+  };
+
+  const handleImportOrders = (
+    importedOrders: ServiceOrder[],
+    mode: 'append' | 'replace',
+    integrations: OrderIntegrationPlan[]
+  ) => {
+    let nextOrders = mode === 'replace' ? [...importedOrders] : [...importedOrders, ...orders];
+    let integratedCount = 0;
+    let rejectedCount = 0;
+
+    for (const integration of integrations) {
+      const target = nextOrders.find((order) => order.id === integration.targetId);
+      if (!target || orderRgsConflict(target, integration.incomingOrder)) {
+        rejectedCount += 1;
+        continue;
+      }
+
+      const mergedTarget = mergeDuplicateOrder(
+        target,
+        integration.incomingOrder,
+        getNowTimestampPtBr(),
+        user.full_name
+      );
+      nextOrders = nextOrders
+        .filter((order) => order.id !== integration.incomingOrder.id)
+        .map((order) => (order.id === integration.targetId ? mergedTarget : order));
+      integratedCount += 1;
+    }
+
+    setOrders(nextOrders);
+    setToastMsg(
+      `${importedOrders.length} OS importada(s); ${integratedCount} duplicata(s) integrada(s).` +
+        (rejectedCount ? ` ${rejectedCount} integração(ões) cancelada(s) por divergência de RG ou destino indisponível.` : '')
+    );
+  };
+
   const handleInlineUpdate = (
     orderId: string,
     field: keyof ServiceOrder,
@@ -503,23 +587,18 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
       const stockEq = stockMaintenance.find((e) => e.rg === virtRg);
       if (stockEq) {
         const newOrd: ServiceOrder = {
+          ...getStockOrderFields(stockEq),
           id: `os-${Date.now()}`,
           dataAvaliacao: stockEq.data_estoque || getTodayFormatted(),
           dataFinalizacao: '',
-          cdd: stockEq.cdd || '',
           osOrcamento: field === 'osOrcamento' ? value : '',
-          rg: stockEq.rg,
-          marca: stockEq.logomarca || '',
-          modelo: stockEq.modelo || '',
           parecerTecnico: field === 'parecerTecnico' ? value : 'AGUARDANDO DIAGNÓSTICO',
           statusChecklist: 'PENDENTE',
           osReprocesso: field === 'osReprocesso' ? value : '',
           statusOS: field === 'statusOS' ? value : 'ABERTA / ENTRADA',
           pecasObservacao: '',
-          referenciaAmbev: stockEq.etiqueta || '',
           pecasSelecionadas: [],
           resumoPecas: '',
-          observacoes: stockEq.tag_comment ? `[Estoque] ${stockEq.tag_comment}` : '',
           situacaoAtual: field === 'situacaoAtual' ? value : 'EM ABERTO',
           anexos: [],
           tecnicoResponsavel: field === 'tecnicoResponsavel' ? value : '',
@@ -527,8 +606,6 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
           temperaturaFinal: '',
           historico: [{ at: getNowTimestampPtBr(), action: `Criada a partir do Estoque por ${user.full_name}` }],
           estoqueBaixado: [],
-          stockOrigin: true,
-          stockCondicao: stockEq.condicao || 'Em manutenção',
         };
         handleSaveOrder(newOrd);
         return null;
@@ -536,6 +613,16 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     }
 
     if (field === 'osOrcamento' && config.bloquearOsDuplicada) {
+      const currentOrder = orders.find((o) => o.id === orderId);
+      if (currentOrder) {
+        const incomingOrder = { ...currentOrder, osOrcamento: value };
+        const candidates = findOrderBudgetDuplicates(orders, incomingOrder);
+        if (candidates.length > 0) {
+          setPendingOrderMerge({ sourceOrder: incomingOrder, candidates });
+          return null;
+        }
+      }
+
       const cleanOs = value.trim().toLowerCase();
       if (
         cleanOs &&
@@ -658,7 +745,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
       confirmLabel: 'Excluir OS',
       onConfirm: () => {
         setConfirmDialog(null);
-        setOrders((prev) => prev.filter((o) => o.id !== id));
+        setOrders((prev) => removeOrdersAndRestoreSources(prev, new Set([id])));
         void deleteAllOrderAttachments(id);
       },
     });
@@ -730,7 +817,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
       onConfirm: () => {
         setConfirmDialog(null);
         const idSet = new Set(ids);
-        setOrders((prev) => prev.filter((o) => !idSet.has(o.id)));
+        setOrders((prev) => removeOrdersAndRestoreSources(prev, idSet));
         ids.forEach((id) => void deleteAllOrderAttachments(id));
       },
     });
@@ -765,23 +852,17 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
       return;
     }
     const newOrd: ServiceOrder = {
+      ...getStockOrderFields(eq),
       id: `os-${Date.now()}`,
       dataAvaliacao: eq.data_estoque || getTodayFormatted(),
       dataFinalizacao: '',
-      cdd: eq.cdd || '',
-      osOrcamento: '',
-      rg: eq.rg,
-      marca: eq.logomarca || '',
-      modelo: eq.modelo || '',
       parecerTecnico: 'AGUARDANDO DIAGNÓSTICO',
       statusChecklist: 'PENDENTE',
       osReprocesso: '',
       statusOS: 'ABERTA / ENTRADA',
       pecasObservacao: '',
-      referenciaAmbev: eq.etiqueta || '',
       pecasSelecionadas: [],
       resumoPecas: '',
-      observacoes: eq.tag_comment ? `[Estoque] ${eq.tag_comment}` : '',
       situacaoAtual: 'EM ABERTO',
       anexos: [],
       tecnicoResponsavel: '',
@@ -789,8 +870,6 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
       temperaturaFinal: '',
       historico: [{ at: getNowTimestampPtBr(), action: 'OS criada manualmente na Oficina' }],
       estoqueBaixado: [],
-      stockOrigin: true,
-      stockCondicao: eq.condicao || 'Em manutenção',
     };
     setEditingOrder(newOrd);
     setIsOrderModalOpen(true);
@@ -1369,6 +1448,9 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
         isOpen={isOrderModalOpen}
         onClose={() => setIsOrderModalOpen(false)}
         onSave={handleSaveOrder}
+        onRequestMerge={(sourceOrder, candidates) =>
+          setPendingOrderMerge({ sourceOrder, candidates })
+        }
         initialOrder={editingOrder}
         existingOrders={orders}
         partsList={parts}
@@ -1412,22 +1494,28 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
       <ImportModal
         isOpen={isImportOpen}
         onClose={() => setIsImportOpen(false)}
-        onImport={(importedOrders, mode) => {
-          if (mode === 'replace') {
-            setOrders(importedOrders);
-          } else {
-            setOrders((prev) => [...importedOrders, ...prev]);
-          }
-          setToastMsg(`${importedOrders.length} OS importada(s) para a Oficina.`);
-        }}
+        onImport={handleImportOrders}
         existingOrders={orders}
         config={config}
         partsList={parts}
       />
 
+      {pendingOrderMerge && (
+        <OrderMergeReviewModal
+          key={pendingOrderMerge.sourceOrder.id}
+          sourceOrder={pendingOrderMerge.sourceOrder}
+          candidates={pendingOrderMerge.candidates.map(
+            (candidate) => orders.find((order) => order.id === candidate.id) || candidate
+          )}
+          onCancel={() => setPendingOrderMerge(null)}
+          onIntegrate={handleConfirmOrderMerge}
+        />
+      )}
+
       <BackupModal
         isOpen={isBackupOpen}
         onClose={() => setIsBackupOpen(false)}
+        canManageBackups={isAdmin || user.permissions.includes('manage_backups')}
         orders={orders}
         parts={parts}
         config={config}
