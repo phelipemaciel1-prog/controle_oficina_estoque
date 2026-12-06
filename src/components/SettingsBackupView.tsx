@@ -45,6 +45,7 @@ interface SettingsBackupViewProps {
   theme: ThemeSettings;
   catalogs: CatalogItem[];
   onRefreshAll: () => void;
+  onApplyLocalTheme?: (theme: ThemeSettings) => void;
 }
 
 interface ManagedUser {
@@ -147,7 +148,6 @@ const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
   ],
   TECNICO: [
     'view_oficina',
-    'view_stock',
     'edit_os',
     'manage_attachments',
   ],
@@ -160,6 +160,7 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
   theme,
   catalogs,
   onRefreshAll,
+  onApplyLocalTheme,
 }) => {
   const isAdmin = user.role === 'ADMINISTRADOR';
   const canSettings = isAdmin || user.permissions.includes('manage_settings');
@@ -706,6 +707,101 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
     }
   };
 
+  const isTecnico = user.role === 'TECNICO';
+
+  if (isTecnico) {
+    return (
+      <div className="max-w-xl mx-auto space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 text-sm">
+          <h3 className="font-display font-semibold text-base flex items-center gap-2">
+            <Palette className="w-4 h-4 text-blue-600" />
+            Cores do Painel do Técnico
+          </h3>
+          <p className="text-xs text-slate-500">
+            Personalize apenas as cores e o modo claro/escuro da sua visualização neste dispositivo.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const next: ThemeSettings = { ...themeForm, mode: 'light' };
+                setThemeForm(next);
+                onApplyLocalTheme?.(next);
+              }}
+              className={`px-4 py-2 text-xs font-medium rounded-lg border ${
+                themeForm.mode === 'light'
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-300 dark:border-slate-700'
+              }`}
+            >
+              Modo Claro
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next: ThemeSettings = { ...themeForm, mode: 'dark' };
+                setThemeForm(next);
+                onApplyLocalTheme?.(next);
+              }}
+              className={`px-4 py-2 text-xs font-medium rounded-lg border ${
+                themeForm.mode === 'dark'
+                  ? 'border-blue-600 bg-blue-950/60 text-blue-300'
+                  : 'border-slate-300 dark:border-slate-700'
+              }`}
+            >
+              Modo Escuro
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+            {[
+              { k: 'primary', label: 'Cor Principal' },
+              { k: 'secondary', label: 'Cor Secundária' },
+              { k: 'buttonBg', label: 'Botões' },
+              { k: 'background', label: 'Fundo da Tela' },
+              { k: 'surface', label: 'Cartões' },
+              { k: 'menuBg', label: 'Menu' },
+            ].map((c) => (
+              <label
+                key={c.k}
+                className="flex items-center justify-between gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-800"
+              >
+                <span>{c.label}</span>
+                <input
+                  type="color"
+                  value={(themeForm as unknown as Record<string, string>)[c.k] || '#1E40AF'}
+                  onChange={(e) => {
+                    const next = { ...themeForm, [c.k]: e.target.value };
+                    setThemeForm(next);
+                    onApplyLocalTheme?.(next);
+                  }}
+                  className="w-7 h-7 rounded cursor-pointer"
+                />
+              </label>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onApplyLocalTheme?.(themeForm);
+              setSaveFeedback('Cores aplicadas ao seu painel!');
+              setTimeout(() => setSaveFeedback(''), 3000);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white rounded-lg"
+            style={{ backgroundColor: 'var(--tec-button-bg)' }}
+          >
+            <Save className="w-4 h-4" />
+            Salvar Minhas Cores
+          </button>
+          {saveFeedback && (
+            <div className="p-2.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-medium">
+              {saveFeedback}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const subTabs: Array<{
     id: 'empresa' | 'catalogos' | 'usuarios' | 'backups' | 'rede' | 'atualizacao';
     label: string;
@@ -832,11 +928,20 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
             </form>
 
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 text-sm">
-              <h3 className="font-display font-semibold text-base">Tema Visual & Paleta de Cores</h3>
+              <div>
+                <h3 className="font-display font-semibold text-base">Meu Tema Visual & Paleta de Cores</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Personaliza o modo claro/escuro e as cores apenas para o seu usuário ({user.full_name}), sem afetar outros dispositivos.
+                </p>
+              </div>
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setThemeForm((p) => ({ ...p, mode: 'light' }))}
+                  onClick={() => {
+                    const next: ThemeSettings = { ...themeForm, mode: 'light' };
+                    setThemeForm(next);
+                    onApplyLocalTheme?.(next);
+                  }}
                   className={`px-4 py-2 text-xs font-medium rounded-lg border ${
                     themeForm.mode === 'light'
                       ? 'border-blue-600 bg-blue-50 text-blue-700'
@@ -847,7 +952,11 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setThemeForm((p) => ({ ...p, mode: 'dark' }))}
+                  onClick={() => {
+                    const next: ThemeSettings = { ...themeForm, mode: 'dark' };
+                    setThemeForm(next);
+                    onApplyLocalTheme?.(next);
+                  }}
                   className={`px-4 py-2 text-xs font-medium rounded-lg border ${
                     themeForm.mode === 'dark'
                       ? 'border-blue-600 bg-blue-950/60 text-blue-300'
@@ -873,25 +982,41 @@ export const SettingsBackupView: React.FC<SettingsBackupViewProps> = ({
                     <span>{c.label}</span>
                     <input
                       type="color"
-                      disabled={!canSettings}
                       value={(themeForm as unknown as Record<string, string>)[c.k] || '#1E40AF'}
-                      onChange={(e) => setThemeForm((p) => ({ ...p, [c.k]: e.target.value }))}
+                      onChange={(e) => {
+                        const next = { ...themeForm, [c.k]: e.target.value };
+                        setThemeForm(next);
+                      }}
                       className="w-7 h-7 rounded cursor-pointer"
                     />
                   </label>
                 ))}
               </div>
-              {canSettings && (
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleSaveTheme}
+                  onClick={() => {
+                    onApplyLocalTheme?.(themeForm);
+                    setSaveFeedback('Tema e cores salvos apenas para o seu usuário!');
+                    setTimeout(() => setSaveFeedback(''), 3500);
+                  }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white rounded-lg"
                   style={{ backgroundColor: 'var(--tec-button-bg)' }}
                 >
                   <Save className="w-4 h-4" />
-                  Aplicar Tema no Sistema
+                  Salvar Meu Tema e Cores
                 </button>
-              )}
+                {canSettings && (
+                  <button
+                    type="button"
+                    onClick={handleSaveTheme}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    title="Define estas cores como padrão inicial para usuários sem personalização própria"
+                  >
+                    Definir Padrão Global
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 

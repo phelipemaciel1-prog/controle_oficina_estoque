@@ -7,6 +7,8 @@ import {
   DEFAULT_TECHNICIANS,
   DEFAULT_REFRIGERATION_CHECKLIST,
   DEFAULT_QR_LABEL_TYPES,
+  DEFAULT_OFICINA_COLUMNS,
+  OficinaColumnConfig,
 } from '../types';
 
 export const ORDERS_STORAGE_KEY = 'c_oficina_orders_v9';
@@ -170,7 +172,38 @@ export function mergeWithDefaultConfig(raw: Partial<AppConfig> | null | undefine
         : false,
     whatsappCleanFormatMigrated: true,
     lastManualBackupAt: raw.lastManualBackupAt || '',
+    technicianFilterMode:
+      raw.technicianFilterMode === 'SELECIONADOS' ? 'SELECIONADOS' : 'TODOS',
+    technicianVisibleRgs: Array.isArray(raw.technicianVisibleRgs)
+      ? raw.technicianVisibleRgs.map((r) => String(r || '').trim().toUpperCase()).filter(Boolean)
+      : [],
+    oficinaColumns: mergeOficinaColumns(raw.oficinaColumns),
   };
+}
+
+export function mergeOficinaColumns(
+  rawCols: OficinaColumnConfig[] | undefined | null
+): OficinaColumnConfig[] {
+  if (!Array.isArray(rawCols) || rawCols.length === 0) {
+    return DEFAULT_OFICINA_COLUMNS.map((c) => ({ ...c }));
+  }
+  const byKey = new Map(DEFAULT_OFICINA_COLUMNS.map((c) => [c.key, c]));
+  const result: OficinaColumnConfig[] = [];
+  const seen = new Set<string>();
+  for (const col of rawCols) {
+    if (!col || !byKey.has(col.key) || seen.has(col.key)) continue;
+    seen.add(col.key);
+    const def = byKey.get(col.key)!;
+    result.push({
+      key: def.key,
+      label: String(col.label || def.label).trim() || def.label,
+      visible: typeof col.visible === 'boolean' ? col.visible : def.visible,
+    });
+  }
+  for (const def of DEFAULT_OFICINA_COLUMNS) {
+    if (!seen.has(def.key)) result.push({ ...def });
+  }
+  return result;
 }
 
 export function loadOrdersWithMigration(fallbackOrders: ServiceOrder[]): ServiceOrder[] {

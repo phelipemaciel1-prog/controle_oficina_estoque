@@ -40,6 +40,7 @@ import {
   type CompanySettings,
   type Equipment,
   type EquipmentTagType,
+  type StockColumnsAdminConfig,
 } from '../types';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { ColumnConfiguratorModal } from './ColumnConfiguratorModal';
@@ -49,6 +50,8 @@ interface StockDashboardProps {
   company: CompanySettings;
   catalogs: CatalogItem[];
   syncTrigger: number;
+  stockColumnsConfig?: StockColumnsAdminConfig;
+  onRefreshSettings?: () => void;
   onOpenEquipment: (rg: string) => void;
   onQuickExportSelected: (selectedRgs: string[]) => void;
 }
@@ -71,6 +74,8 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   company,
   catalogs,
   syncTrigger,
+  stockColumnsConfig,
+  onRefreshSettings,
   onOpenEquipment,
   onQuickExportSelected,
 }) => {
@@ -243,24 +248,41 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   }, [statusCatalog]);
 
   const orderedVisibleColumns = useMemo(() => {
+    const labelOverrides = stockColumnsConfig?.labels || {};
     const allDefs: ColumnDef[] = [
-      ...MASTER_COLUMNS,
-      ...customFieldCatalogs.map((c) => ({
-        key: `custom:${c.name}`,
-        label: c.name,
-        defaultVisible: false,
-        sortable: false,
-      })),
+      ...MASTER_COLUMNS.map((c) => ({ ...c, label: labelOverrides[c.key] || c.label })),
+      ...customFieldCatalogs.map((c) => {
+        const key = `custom:${c.name}`;
+        return {
+          key,
+          label: labelOverrides[key] || c.name,
+          defaultVisible: false,
+          sortable: false,
+        };
+      }),
     ];
-    const visSet = new Set(colPrefs.visibleColumns);
-    const ordered = colPrefs.columnOrder.filter((k) => visSet.has(k));
-    for (const k of colPrefs.visibleColumns) {
+    const isDefaultVis =
+      colPrefs.presets.length === 0 &&
+      colPrefs.visibleColumns.length === DEFAULT_VISIBLE_COLUMNS.length &&
+      DEFAULT_VISIBLE_COLUMNS.every((k, idx) => colPrefs.visibleColumns[idx] === k);
+    const effectiveVis =
+      isDefaultVis && Array.isArray(stockColumnsConfig?.defaultVisible) && stockColumnsConfig!.defaultVisible!.length > 0
+        ? stockColumnsConfig!.defaultVisible!
+        : colPrefs.visibleColumns;
+    const effectiveOrder =
+      isDefaultVis && Array.isArray(stockColumnsConfig?.defaultOrder) && stockColumnsConfig!.defaultOrder!.length > 0
+        ? stockColumnsConfig!.defaultOrder!
+        : colPrefs.columnOrder;
+
+    const visSet = new Set(effectiveVis);
+    const ordered = effectiveOrder.filter((k) => visSet.has(k));
+    for (const k of effectiveVis) {
       if (!ordered.includes(k)) ordered.push(k);
     }
     return ordered
       .map((k) => allDefs.find((d) => d.key === k))
       .filter((d): d is ColumnDef => Boolean(d));
-  }, [colPrefs, customFieldCatalogs]);
+  }, [colPrefs, customFieldCatalogs, stockColumnsConfig]);
 
   const saveColumnPreferences = async (next: ColumnPreferences) => {
     setColPrefs(next);
@@ -268,6 +290,14 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
       method: 'PUT',
       body: JSON.stringify(next),
     });
+  };
+
+  const saveAdminColumnsConfig = async (cfg: StockColumnsAdminConfig) => {
+    await apiFetch('/api/settings/stock_columns_config', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    });
+    onRefreshSettings?.();
   };
 
   const handleHeaderDrop = async (targetKey: string) => {
@@ -1202,8 +1232,11 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
         open={colModalOpen}
         prefs={colPrefs}
         customFieldCatalogs={customFieldCatalogs}
+        isAdmin={isAdmin}
+        adminConfig={stockColumnsConfig}
         onClose={() => setColModalOpen(false)}
         onSave={saveColumnPreferences}
+        onSaveAdminConfig={saveAdminColumnsConfig}
       />
 
       {/* Batch Edit Modal */}

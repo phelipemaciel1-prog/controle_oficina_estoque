@@ -211,6 +211,12 @@ export interface ColumnPreferences {
   presets: ColumnPreset[];
 }
 
+export interface StockColumnsAdminConfig {
+  labels?: Record<string, string>;
+  defaultVisible?: string[];
+  defaultOrder?: string[];
+}
+
 export interface ImportVersion {
   id: number;
   version_number: number;

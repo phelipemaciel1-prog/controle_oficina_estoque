@@ -107,7 +107,6 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
   ],
   TECNICO: [
     'view_oficina',
-    'view_stock',
     'edit_os',
     'manage_attachments',
   ],

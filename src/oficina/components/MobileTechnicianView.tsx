@@ -1,35 +1,39 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BrowserMultiFormatReader, type IScannerControls } from '@zxing/browser';
+import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import QRCode from 'qrcode';
+import { createWorker } from 'tesseract.js';
 import {
-  AlertCircle,
   Camera,
   Check,
   CheckCircle2,
-  Clock,
-  ExternalLink,
-  FolderOpen,
+  Eye,
+  Filter,
   Image as ImageIcon,
   LogOut,
-  Plus,
   Printer,
   QrCode as QrCodeIcon,
   RefreshCw,
   ScanBarcode,
   Search,
+  Sparkles,
+  StopCircle,
   Thermometer,
   Trash2,
-  Upload,
-  Volume2,
   Wrench,
   X,
 } from 'lucide-react';
-import { playScannerTone } from '../../lib/scannerAudio';
+import {
+  captureZoomedOcrCanvas,
+  extractRgFocusedText,
+  parseScannedQrPayload,
+} from '../../lib/ocrRg';
+import { playScannerTone, unlockScannerAudio } from '../../lib/scannerAudio';
 import type { AuthUser, CatalogItem } from '../../types';
 import {
   ATTACHMENT_SLOTS,
   AppConfig,
   AttachmentSlotKey,
-  DEFAULT_SITUATION_COLORS,
   OrderAttachmentMeta,
   ServiceOrder,
   getNowTimestampPtBr,
@@ -39,6 +43,7 @@ import {
 import {
   buildAttachmentFileName,
   deleteAttachmentFile,
+  getAttachmentFile,
   renameOrderAttachmentsLocally,
   saveAttachmentFile,
 } from '../utils/attachmentsDb';
@@ -61,6 +66,24 @@ interface MobileTechnicianViewProps {
   onLogout?: () => void;
 }
 
+type UnifiedTechItem = {
+  key: string;
+  rg: string;
+  etiqueta: string;
+  cdd: string;
+  marca: string;
+  modelo: string;
+  osNumber: string;
+  situacao: string;
+  parecer: string;
+  observacoes: string;
+  isStockOnly: boolean;
+  order?: ServiceOrder;
+  stockEq?: StockMaintenanceEquipment;
+  attachmentsCount: number;
+  updatedAt: string;
+};
+
 export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
   user,
   orders,
@@ -73,6 +96,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
   onExitToFullView,
   onLogout,
 }) => {
+  const isRestrictedTech = user.role === 'TECNICO';
   const allStockMaint = stockMaintenance.length > 0 ? stockMaintenance : stockMaintenanceEquipments;
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'TODOS' | 'COM_OS' | 'SEM_OS'>('TODOS');
@@ -85,8 +109,24 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
   const [toastMsg, setToastMsg] = useState('');
   const [uploadingSlot, setUploadingSlot] = useState<AttachmentSlotKey | null>(null);
 
+  // Photo viewer state
+  const [previewPhoto, setPreviewPhoto] = useState<{
+    url: string;
+    fileName: string;
+    label: string;
+  } | null>(null);
+  const [loadingPreviewSlot, setLoadingPreviewSlot] = useState<AttachmentSlotKey | null>(null);
+
+  // Scanner state (Camera + OCR + Manual)
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scanRgInput, setScanRgInput] = useState('');
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraErr, setCameraErr] = useState('');
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const scanVideoRef = useRef<HTMLVideoElement | null>(null);
+  const scanCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scanControlsRef = useRef<IScannerControls | null>(null);
+
   const [qrModalItem, setQrModalItem] = useState<UnifiedTechItem | null>(null);
   const [qrCodeUrl, setQrCodeUrl] = useState('');
 
@@ -100,11 +140,38 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
     }
   }, [qrModalItem]);
 
+  useEffect(() => {
+    return () => {
+      if (previewPhoto?.url) {
+        URL.revokeObjectURL(previewPhoto.url);
+      }
+    };
+  }, [previewPhoto]);
+
+  const stopScanCamera = useCallback(() => {
+    try {
+      scanControlsRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    scanControlsRef.current = null;
+    if (scanVideoRef.current?.srcObject) {
+      const stream = scanVideoRef.current.srcObject as MediaStream;
+      stream.getTracks().forEach((t) => t.stop());
+      scanVideoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+  }, []);
+
+  useEffect(() => {
+    if (!isScannerOpen) stopScanCamera();
+  }, [isScannerOpen, stopScanCamera]);
+
   // Form state for active modal
   const [formData, setFormData] = useState<ServiceOrder | null>(null);
   const [originalOs, setOriginalOs] = useState('');
 
-  // Catalog options
+  // Optional quick suggestions for Parecer Técnico
   const parecerCatalog = useMemo(() => {
     const fromCat = catalogs
       .filter((c) => c.catalog_type === 'OFICINA_PARECER' && c.is_active)
@@ -136,51 +203,44 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
   // Unified items in maintenance
   const openOrders = useMemo(() => orders.filter((o) => !isOrderCompleted(o)), [orders]);
 
-  const rgsWithOs = useMemo(() => {
+  const openOrderRgSet = useMemo(() => {
     const set = new Set<string>();
-    for (const o of orders) {
-      if ((o.osOrcamento || '').trim() || (o.osReprocesso || '').trim()) {
-        set.add((o.rg || '').trim().toUpperCase());
-      }
+    for (const o of openOrders) {
+      const k = (o.rg || '').trim().toUpperCase();
+      if (k) set.add(k);
     }
     return set;
-  }, [orders]);
+  }, [openOrders]);
 
   const stockMaintWithoutOs = useMemo(
-    () => allStockMaint.filter((eq) => !rgsWithOs.has((eq.rg || '').trim().toUpperCase())),
-    [allStockMaint, rgsWithOs]
+    () => allStockMaint.filter((eq) => !openOrderRgSet.has((eq.rg || '').trim().toUpperCase())),
+    [allStockMaint, openOrderRgSet]
   );
 
-  type UnifiedTechItem = {
-    key: string;
-    rg: string;
-    cdd: string;
-    marca: string;
-    modelo: string;
-    osNumber: string;
-    situacao: string;
-    parecer: string;
-    isStockOnly: boolean;
-    order?: ServiceOrder;
-    stockEq?: StockMaintenanceEquipment;
-    attachmentsCount: number;
-    updatedAt: string;
-  };
+  const adminRgFilterSet = useMemo(() => {
+    if (!isRestrictedTech || config.technicianFilterMode !== 'SELECIONADOS') return null;
+    return new Set(
+      (config.technicianVisibleRgs || [])
+        .map((r) => String(r || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+  }, [isRestrictedTech, config.technicianFilterMode, config.technicianVisibleRgs]);
 
-  const unifiedList = useMemo<UnifiedTechItem[]>(() => {
+  const baseItems = useMemo<UnifiedTechItem[]>(() => {
     const list: UnifiedTechItem[] = [];
 
-    // 1. Orders from Oficina
     for (const o of openOrders) {
       list.push({
         key: `os-${o.id}`,
         rg: o.rg || '',
+        etiqueta: o.referenciaAmbev || '',
         cdd: o.cdd || '',
         marca: o.marca || '',
         modelo: o.modelo || '',
         osNumber: o.osOrcamento || o.osReprocesso || '',
         situacao: o.situacaoAtual || 'EM ABERTO',
         parecer: o.parecerTecnico || 'AGUARDANDO DIAGNÓSTICO',
+        observacoes: o.observacoes || '',
         isStockOnly: false,
         order: o,
         attachmentsCount: (o.anexos || []).length,
@@ -188,17 +248,18 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
       });
     }
 
-    // 2. Stock items in maintenance without OS
     for (const eq of stockMaintWithoutOs) {
       list.push({
         key: `stock-${eq.rg}`,
         rg: eq.rg || '',
+        etiqueta: eq.etiqueta || '',
         cdd: eq.cdd || '',
         marca: eq.logomarca || '',
         modelo: eq.modelo || '',
         osNumber: eq.os || '',
         situacao: 'EM MANUTENÇÃO (ESTOQUE)',
-        parecer: eq.tag_comment || 'AGUARDANDO ABERTURA DE OS',
+        parecer: eq.tag_comment || 'AGUARDANDO AVALIAÇÃO TÉCNICA',
+        observacoes: eq.tag_comment || '',
         isStockOnly: true,
         stockEq: eq,
         attachmentsCount: 0,
@@ -206,22 +267,31 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
       });
     }
 
-    // Filter
+    if (!adminRgFilterSet) return list;
+    return list.filter((item) => adminRgFilterSet.has(item.rg.trim().toUpperCase()));
+  }, [openOrders, stockMaintWithoutOs, adminRgFilterSet]);
+
+  const withOsCount = useMemo(() => baseItems.filter((i) => !i.isStockOnly).length, [baseItems]);
+  const stockOnlyCount = useMemo(() => baseItems.filter((i) => i.isStockOnly).length, [baseItems]);
+
+  const unifiedList = useMemo<UnifiedTechItem[]>(() => {
     const q = search.trim().toLowerCase();
-    return list.filter((item) => {
+    return baseItems.filter((item) => {
       if (filterMode === 'COM_OS' && item.isStockOnly) return false;
       if (filterMode === 'SEM_OS' && !item.isStockOnly) return false;
       if (!q) return true;
       return (
         item.rg.toLowerCase().includes(q) ||
+        item.etiqueta.toLowerCase().includes(q) ||
         item.osNumber.toLowerCase().includes(q) ||
         item.cdd.toLowerCase().includes(q) ||
         item.marca.toLowerCase().includes(q) ||
         item.modelo.toLowerCase().includes(q) ||
-        item.parecer.toLowerCase().includes(q)
+        item.parecer.toLowerCase().includes(q) ||
+        item.observacoes.toLowerCase().includes(q)
       );
     });
-  }, [openOrders, stockMaintWithoutOs, search, filterMode]);
+  }, [baseItems, search, filterMode]);
 
   const handleOpenItem = (item: UnifiedTechItem) => {
     if (item.order) {
@@ -238,7 +308,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
         rg: item.stockEq.rg,
         marca: item.stockEq.logomarca || '',
         modelo: item.stockEq.modelo || '',
-        parecerTecnico: 'AGUARDANDO DIAGNÓSTICO',
+        parecerTecnico: '',
         statusChecklist: 'PENDENTE',
         osReprocesso: '',
         statusOS: 'ABERTA / ENTRADA',
@@ -260,6 +330,89 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
       setFormData(newOrd);
       setOriginalOs(item.stockEq.os || '');
       setSelectedItem({ stockEq: item.stockEq });
+    }
+  };
+
+  const applyScannedCode = useCallback(
+    (rawCode: string) => {
+      const parsed = parseScannedQrPayload(rawCode.trim());
+      const target = (parsed.rg || rawCode.trim()).trim();
+      if (!target) return;
+      playScannerTone('valid');
+      setSearch(target);
+      stopScanCamera();
+      setIsScannerOpen(false);
+      setScanRgInput('');
+
+      const exact = baseItems.find(
+        (i) =>
+          i.rg.trim().toUpperCase() === target.toUpperCase() ||
+          i.etiqueta.trim().toUpperCase() === target.toUpperCase()
+      );
+      if (exact) {
+        handleOpenItem(exact);
+      }
+    },
+    [baseItems, stopScanCamera]
+  );
+
+  const startScanCamera = async () => {
+    unlockScannerAudio();
+    stopScanCamera();
+    setCameraErr('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraErr('Câmera bloqueada. No celular via Wi-Fi, acesse pelo endereço HTTPS seguro.');
+      return;
+    }
+    try {
+      setCameraActive(true);
+      const hints = new Map();
+      hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+        BarcodeFormat.CODE_128,
+        BarcodeFormat.CODE_39,
+        BarcodeFormat.EAN_13,
+        BarcodeFormat.ITF,
+        BarcodeFormat.QR_CODE,
+      ]);
+      const reader = new BrowserMultiFormatReader(hints);
+      const controls = await reader.decodeFromConstraints(
+        { video: { facingMode: { ideal: 'environment' } } },
+        scanVideoRef.current!,
+        (result) => {
+          if (!result) return;
+          const txt = result.getText().trim();
+          if (txt) applyScannedCode(txt);
+        }
+      );
+      scanControlsRef.current = controls;
+    } catch (err) {
+      stopScanCamera();
+      setCameraErr(err instanceof Error ? err.message : 'Não foi possível abrir a câmera.');
+    }
+  };
+
+  const handleOcrCapture = async () => {
+    if (!scanVideoRef.current || !scanCanvasRef.current) return;
+    unlockScannerAudio();
+    setOcrBusy(true);
+    setCameraErr('');
+    try {
+      captureZoomedOcrCanvas(scanVideoRef.current, scanCanvasRef.current, 1.4);
+      const worker = await createWorker('eng');
+      const { data } = await worker.recognize(scanCanvasRef.current);
+      await worker.terminate();
+      const extracted = extractRgFocusedText(data.text || '');
+      if (!extracted) {
+        playScannerTone('not_found');
+        setCameraErr('Não foi possível ler o RG na faixa. Aproxime e tente novamente.');
+      } else {
+        applyScannedCode(extracted);
+      }
+    } catch (err) {
+      playScannerTone('not_found');
+      setCameraErr(err instanceof Error ? err.message : 'Falha na leitura OCR.');
+    } finally {
+      setOcrBusy(false);
     }
   };
 
@@ -286,12 +439,33 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
       });
 
       playScannerTone('valid');
-      setToastMsg(`Foto anexada (${(saveRes.size / 1024).toFixed(0)} KB) e sincronizada!`);
+      setToastMsg(`Foto anexada (${(saveRes.size / 1024).toFixed(0)} KB) e salva com nitidez!`);
       setTimeout(() => setToastMsg(''), 3000);
-    } catch (err) {
+    } catch {
       setToastMsg('Erro ao comprimir e salvar foto.');
     } finally {
       setUploadingSlot(null);
+    }
+  };
+
+  const handlePreviewSlotPhoto = async (slot: AttachmentSlotKey, label: string, meta: OrderAttachmentMeta) => {
+    if (!formData) return;
+    setLoadingPreviewSlot(slot);
+    try {
+      const rec = await getAttachmentFile(formData.id, slot);
+      if (!rec?.blob) {
+        setToastMsg('Imagem ainda não sincronizada neste aparelho.');
+        setTimeout(() => setToastMsg(''), 2500);
+        return;
+      }
+      if (previewPhoto?.url) URL.revokeObjectURL(previewPhoto.url);
+      const url = URL.createObjectURL(rec.blob);
+      setPreviewPhoto({ url, fileName: meta.fileName || rec.fileName, label });
+    } catch {
+      setToastMsg('Não foi possível abrir a imagem.');
+      setTimeout(() => setToastMsg(''), 2500);
+    } finally {
+      setLoadingPreviewSlot(null);
     }
   };
 
@@ -315,30 +489,39 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
     setSaving(true);
     try {
       const nowStamp = getNowTimestampPtBr();
-      const currentOs = (formData.osOrcamento || '').trim();
-      let updatedOrder = { ...formData };
+      const currentOs = isRestrictedTech ? originalOs : (formData.osOrcamento || '').trim();
+      let updatedOrder: ServiceOrder = {
+        ...formData,
+        osOrcamento: isRestrictedTech ? originalOs : formData.osOrcamento,
+        tecnicoResponsavel: formData.tecnicoResponsavel || user.full_name,
+      };
 
-      if (forceConclude) {
+      if (forceConclude && !isRestrictedTech) {
         updatedOrder.situacaoAtual = 'CONCLUIDO';
         updatedOrder.statusOS = 'OK';
         updatedOrder.dataFinalizacao = updatedOrder.dataFinalizacao || getTodayFormatted();
       }
 
-      // 1. If OS number was changed, rename attachments and update stock
-      if (originalOs && currentOs && currentOs !== originalOs) {
+      if (!isRestrictedTech && currentOs && currentOs !== originalOs) {
         await renameOrderAttachmentsLocally(updatedOrder.id, originalOs, currentOs, updatedOrder.rg);
         await updateServerOsNumber(updatedOrder.id, originalOs, currentOs, updatedOrder.rg);
-        updatedOrder.historico = [
-          ...(updatedOrder.historico || []),
-          {
-            at: nowStamp,
-            action: 'OS Orçamento alterada',
-            detail: `De "${originalOs}" para "${currentOs}" por ${user.full_name}`,
-          },
-        ];
+        updatedOrder = {
+          ...updatedOrder,
+          anexos: (updatedOrder.anexos || []).map((a) => ({
+            ...a,
+            fileName: buildAttachmentFileName(updatedOrder, a.slot, a.fileName),
+          })),
+          historico: [
+            ...(updatedOrder.historico || []),
+            {
+              at: nowStamp,
+              action: 'OS Orçamento alterada',
+              detail: `De "${originalOs || '(sem OS)'}" para "${currentOs}" por ${user.full_name}`,
+            },
+          ],
+        };
       }
 
-      // 2. Synchronize technician parecer and observations to stock & audit
       await syncTechnicianParecerToServer({
         orderId: updatedOrder.id,
         rg: updatedOrder.rg,
@@ -348,26 +531,25 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
         temperaturaFinal: updatedOrder.temperaturaFinal,
       });
 
-      // 3. Update timeline
       updatedOrder.historico = [
         ...(updatedOrder.historico || []),
         {
           at: nowStamp,
-          action: forceConclude ? `Concluída por ${user.full_name}` : `Atualizada por ${user.full_name}`,
-          detail: `Parecer: ${updatedOrder.parecerTecnico || '-'} | Situação: ${updatedOrder.situacaoAtual || '-'}`,
+          action: forceConclude && !isRestrictedTech ? `Concluída por ${user.full_name}` : `Atualizada por ${user.full_name}`,
+          detail: `Parecer: ${updatedOrder.parecerTecnico || '-'}${!isRestrictedTech && updatedOrder.situacaoAtual ? ` | Situação: ${updatedOrder.situacaoAtual}` : ''}`,
         },
       ];
 
       onSaveOrder(updatedOrder);
       playScannerTone('valid');
-      setToastMsg('Parecer e fotos sincronizados com sucesso!');
+      setToastMsg('Parecer e fotos salvos e sincronizados!');
       setTimeout(() => {
         setToastMsg('');
         setSelectedItem(null);
         setFormData(null);
-      }, 1200);
-    } catch (err) {
-      setToastMsg('Erro ao sincronizar parecer.');
+      }, 1000);
+    } catch {
+      setToastMsg('Erro ao salvar parecer e fotos.');
     } finally {
       setSaving(false);
     }
@@ -386,12 +568,15 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
               <Wrench className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="font-bold text-sm leading-tight truncate">Painel do Técnico</div>
+              <div className="font-bold text-sm leading-tight truncate">Oficina do Técnico</div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                 <span>{user.full_name}</span>
-                <span className="text-slate-400">·</span>
-                <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">MÓVEL</span>
+                {adminRgFilterSet && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 text-[10px] font-semibold">
+                    <Filter className="w-2.5 h-2.5" />
+                    Filtrado ({adminRgFilterSet.size})
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -412,16 +597,16 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
               type="button"
               onClick={onRefresh}
               className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100"
-              title="Atualizar dados"
+              title="Atualizar lista"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
-            {onExitToFullView && (
+            {onExitToFullView && !isRestrictedTech && (
               <button
                 type="button"
                 onClick={onExitToFullView}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800"
-                title="Ir para visão de mesa completa"
+                title="Voltar para visão completa"
               >
                 Completo
               </button>
@@ -446,7 +631,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Pesquisar RG, OS, Modelo ou CDD..."
+            placeholder="Pesquisar RG, etiqueta, modelo, OS ou CDD..."
             className="w-full pl-9 pr-8 py-2 text-xs font-medium rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
           {search && (
@@ -461,7 +646,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
         </div>
 
         {/* Filter chips */}
-        <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none text-[11px] font-semibold">
+        <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px] font-semibold">
           <button
             type="button"
             onClick={() => setFilterMode('TODOS')}
@@ -471,7 +656,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
             }`}
           >
-            Todos ({openOrders.length + stockMaintWithoutOs.length})
+            Todos ({baseItems.length})
           </button>
           <button
             type="button"
@@ -482,7 +667,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
             }`}
           >
-            Com OS Aberta ({openOrders.length})
+            Com OS ({withOsCount})
           </button>
           <button
             type="button"
@@ -493,14 +678,14 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
             }`}
           >
-            Estoque s/ OS ({stockMaintWithoutOs.length})
+            Sem OS Manual ({stockOnlyCount})
           </button>
         </div>
       </header>
 
       {/* Floating feedback toast */}
       {toastMsg && (
-        <div className="fixed top-16 left-4 right-4 z-50 p-3 rounded-xl bg-slate-900/95 text-white text-xs font-semibold shadow-2xl flex items-center gap-2 border border-slate-700 animate-in fade-in slide-in-from-top-2">
+        <div className="fixed top-16 left-4 right-4 z-50 p-3 rounded-xl bg-slate-900/95 text-white text-xs font-semibold shadow-2xl flex items-center gap-2 border border-slate-700">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span className="flex-1">{toastMsg}</span>
         </div>
@@ -520,7 +705,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
               className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 active:scale-[0.99] transition shadow-sm space-y-2 cursor-pointer hover:border-blue-400"
             >
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-mono font-bold text-sm text-slate-900 dark:text-slate-100">
                       {item.rg || 'SEM RG'}
@@ -531,7 +716,12 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                       </span>
                     ) : (
                       <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[10px] font-extrabold uppercase tracking-wide">
-                        Estoque s/ OS
+                        Sem OS
+                      </span>
+                    )}
+                    {item.etiqueta && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono text-[10px]">
+                        Etiq: {item.etiqueta}
                       </span>
                     )}
                   </div>
@@ -560,13 +750,9 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                 </div>
               </div>
 
-              {/* Status and Parecer badge */}
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold truncate max-w-[200px]">
-                  {item.situacao}
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold truncate max-w-[200px]">
-                  {item.parecer}
+                <span className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold truncate max-w-full">
+                  Parecer: {item.parecer || 'Aguardando parecer'}
                 </span>
               </div>
             </div>
@@ -576,7 +762,7 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
 
       {/* Technician Action Sheet / Modal */}
       {selectedItem && formData && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex flex-col justify-end sm:justify-center p-0 sm:p-4 animate-in fade-in">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex flex-col justify-end sm:justify-center p-0 sm:p-4">
           <div className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden max-w-xl w-full mx-auto border border-slate-200 dark:border-slate-800">
             {/* Sheet Header */}
             <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-800/50">
@@ -588,8 +774,13 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                   <span className="text-xs font-semibold px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
                     {formData.cdd || 'Sem CDD'}
                   </span>
+                  {formData.referenciaAmbev && (
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                      Etiq: {formData.referenciaAmbev}
+                    </span>
+                  )}
                 </div>
-                <div className="text-xs text-slate-500 truncate">
+                <div className="text-xs text-slate-500 truncate mt-0.5">
                   {formData.marca || 'Marca'} · {formData.modelo || 'Modelo'}
                 </div>
               </div>
@@ -607,98 +798,115 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
 
             {/* Sheet Body */}
             <div className="p-4 overflow-y-auto space-y-4 text-xs flex-1">
-              {/* OS Orçamento field */}
+              {/* OS Number: strictly read-only for TECNICO */}
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">
                   Número da OS (Orçamento)
                 </label>
-                <input
-                  type="text"
-                  value={formData.osOrcamento}
-                  onChange={(e) => setFormData({ ...formData, osOrcamento: e.target.value })}
-                  placeholder="Digite o número da OS manual..."
-                  className="w-full px-3 py-2 text-sm font-mono font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-                {originalOs && formData.osOrcamento !== originalOs && (
-                  <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
-                    Ao salvar, os anexos serão renomeados para o novo número ({formData.osOrcamento || 'OS'}) e a alteração será registrada no histórico.
-                  </p>
+                {isRestrictedTech ? (
+                  <div className="w-full px-3 py-2 text-sm font-mono font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300">
+                    {formData.osOrcamento || 'Sem OS definida (somente leitura)'}
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      value={formData.osOrcamento}
+                      onChange={(e) => setFormData({ ...formData, osOrcamento: e.target.value })}
+                      placeholder="Digite o número da OS manual..."
+                      className="w-full px-3 py-2 text-sm font-mono font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    {formData.osOrcamento !== originalOs && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
+                        Ao salvar, os anexos serão renomeados para o novo número ({formData.osOrcamento || 'OS'}) e a alteração será registrada no histórico.
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
 
-              {/* Parecer Técnico quick chips */}
+              {/* Parecer Técnico: digitação livre, sem necessidade de seleção */}
               <div className="space-y-1.5">
                 <label className="block font-bold text-slate-700 dark:text-slate-300 uppercase">
-                  Parecer Técnico
+                  Parecer Técnico (Digite livremente)
                 </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {parecerCatalog.map((p) => {
-                    const active = formData.parecerTecnico === p.name;
-                    return (
-                      <button
-                        key={p.name}
-                        type="button"
-                        onClick={() => setFormData({ ...formData, parecerTecnico: p.name })}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition border ${
-                          active
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400'
-                        }`}
-                      >
-                        {p.name}
-                      </button>
-                    );
-                  })}
-                </div>
-                <input
-                  type="text"
+                <textarea
+                  rows={2}
                   value={formData.parecerTecnico}
                   onChange={(e) => setFormData({ ...formData, parecerTecnico: e.target.value })}
-                  placeholder="Ou digite outro parecer..."
-                  className="w-full mt-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  placeholder="Digite aqui o parecer técnico do equipamento..."
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
+                {parecerCatalog.length > 0 && (
+                  <div className="pt-0.5">
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold block mb-1">
+                      Atalhos opcionais:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {parecerCatalog.map((p) => {
+                        const active = formData.parecerTecnico === p.name;
+                        return (
+                          <button
+                            key={p.name}
+                            type="button"
+                            onClick={() => setFormData({ ...formData, parecerTecnico: p.name })}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition border ${
+                              active
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            {p.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Situação Atual chips */}
-              <div className="space-y-1.5">
-                <label className="block font-bold text-slate-700 dark:text-slate-300 uppercase">
-                  Situação Atual
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {situacaoCatalog.map((s) => {
-                    const active = formData.situacaoAtual === s.name;
-                    return (
-                      <button
-                        key={s.name}
-                        type="button"
-                        onClick={() => setFormData({ ...formData, situacaoAtual: s.name })}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition border ${
-                          active
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
-                        }`}
-                      >
-                        {s.name}
-                      </button>
-                    );
-                  })}
+              {/* Situação Atual — oculto para perfil TECNICO */}
+              {!isRestrictedTech && (
+                <div className="space-y-1.5">
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 uppercase">
+                    Situação Atual
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {situacaoCatalog.map((s) => {
+                      const active = formData.situacaoAtual === s.name;
+                      return (
+                        <button
+                          key={s.name}
+                          type="button"
+                          onClick={() => setFormData({ ...formData, situacaoAtual: s.name })}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition border ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                          }`}
+                        >
+                          {s.name}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* 4 Camera Slots with Auto-Compression (50-95 KB) */}
+              {/* 4 Camera Slots with Auto-Compression (<= 98 KB) and Image Preview */}
               <div className="space-y-2 pt-1 border-t border-slate-200 dark:border-slate-800">
                 <div className="flex items-center justify-between">
                   <label className="font-bold text-slate-700 dark:text-slate-300 uppercase text-xs flex items-center gap-1.5">
                     <Camera className="w-4 h-4 text-blue-600" />
-                    Fotos da Oficina (Compressão Leve 50-95 KB)
+                    Fotos da Oficina (até 98 KB / Nitidez mantida)
                   </label>
-                  <span className="text-[10px] text-emerald-600 font-semibold">Nitidez mantida</span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
                   {ATTACHMENT_SLOTS.map((slotDef) => {
                     const existing = (formData.anexos || []).find((a) => a.slot === slotDef.key);
                     const isUploading = uploadingSlot === slotDef.key;
+                    const isLoadingPreview = loadingPreviewSlot === slotDef.key;
 
                     return (
                       <div
@@ -723,10 +931,9 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1 pt-1">
-                          {/* 1-tap Phone Camera button */}
                           <label className="flex-1 py-1.5 px-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-center font-bold text-[11px] cursor-pointer flex items-center justify-center gap-1 shadow-sm active:scale-95 transition">
                             <Camera className="w-3.5 h-3.5" />
-                            <span>{isUploading ? 'Salvando...' : existing ? 'Recapturar' : 'Câmera'}</span>
+                            <span>{isUploading ? 'Salvando...' : existing ? 'Trocar' : 'Foto'}</span>
                             <input
                               type="file"
                               accept="image/*"
@@ -740,8 +947,10 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                             />
                           </label>
 
-                          {/* Gallery file picker button */}
-                          <label className="p-1.5 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg cursor-pointer hover:bg-slate-200 transition">
+                          <label
+                            className="p-1.5 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg cursor-pointer hover:bg-slate-200 transition"
+                            title="Escolher da galeria"
+                          >
                             <ImageIcon className="w-3.5 h-3.5" />
                             <input
                               type="file"
@@ -754,6 +963,18 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                               }}
                             />
                           </label>
+
+                          {existing && (
+                            <button
+                              type="button"
+                              disabled={isLoadingPreview}
+                              onClick={() => handlePreviewSlotPhoto(slotDef.key, slotDef.label, existing)}
+                              className="p-1.5 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 rounded-lg hover:bg-emerald-100"
+                              title="Visualizar foto"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          )}
 
                           {existing && (
                             <button
@@ -773,9 +994,9 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
               </div>
 
               {/* Temperatura final & Observações */}
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 uppercase mb-1 flex items-center gap-1">
+                  <label className="font-bold text-slate-700 dark:text-slate-300 uppercase mb-1 flex items-center gap-1">
                     <Thermometer className="w-3.5 h-3.5 text-sky-600" />
                     Temp. Final
                   </label>
@@ -793,9 +1014,14 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                   </label>
                   <input
                     type="text"
+                    readOnly={isRestrictedTech}
                     value={formData.tecnicoResponsavel || user.full_name}
                     onChange={(e) => setFormData({ ...formData, tecnicoResponsavel: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                    className={`w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs ${
+                      isRestrictedTech
+                        ? 'bg-slate-100 dark:bg-slate-800/60 text-slate-500'
+                        : 'bg-white dark:bg-slate-800'
+                    }`}
                   />
                 </div>
               </div>
@@ -808,13 +1034,13 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                   rows={2}
                   value={formData.observacoes || ''}
                   onChange={(e) => setFormData({ ...formData, observacoes: e.target.value })}
-                  placeholder="Descreva o teste, peças trocadas ou observações..."
+                  placeholder="Observações extras..."
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                 />
               </div>
             </div>
 
-            {/* Sheet Footer with Big Action Buttons */}
+            {/* Sheet Footer: TECNICO não pode concluir a OS */}
             <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center gap-2">
               <button
                 type="button"
@@ -824,19 +1050,55 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
                 style={{ backgroundColor: 'var(--tec-button-bg)' }}
               >
                 <Check className="w-4 h-4" />
-                <span>{saving ? 'Sincronizando...' : 'Salvar Parecer e Fotos'}</span>
+                <span>{saving ? 'Salvando...' : 'Salvar Parecer e Fotos'}</span>
               </button>
 
+              {!isRestrictedTech && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSaveModal(true)}
+                  className="py-3 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-md disabled:opacity-50 active:scale-95 transition"
+                  title="Concluir Ordem de Serviço"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Concluir OS</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Image Lightbox */}
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/90 flex flex-col items-center justify-center p-4"
+          onClick={() => setPreviewPhoto(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 flex items-center justify-between border-b border-slate-800 text-white">
+              <div className="min-w-0">
+                <div className="font-bold text-xs uppercase text-blue-400">{previewPhoto.label}</div>
+                <div className="text-[11px] font-mono text-slate-300 truncate">{previewPhoto.fileName}</div>
+              </div>
               <button
                 type="button"
-                disabled={saving}
-                onClick={() => handleSaveModal(true)}
-                className="py-3 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-md disabled:opacity-50 active:scale-95 transition"
-                title="Concluir Ordem de Serviço"
+                onClick={() => setPreviewPhoto(null)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Concluir OS</span>
+                <X className="w-5 h-5" />
               </button>
+            </div>
+            <div className="p-2 bg-black flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={previewPhoto.url}
+                alt={previewPhoto.fileName}
+                className="max-w-full max-h-[70vh] object-contain rounded-lg"
+              />
             </div>
           </div>
         </div>
@@ -884,47 +1146,91 @@ export const MobileTechnicianView: React.FC<MobileTechnicianViewProps> = ({
         </div>
       )}
 
-      {/* Scanner Modal */}
+      {/* Scanner Modal (Câmera QR/Barras + OCR + Digitação) */}
       {isScannerOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-2xl border border-slate-200 dark:border-slate-800">
             <div className="flex items-center justify-between">
               <span className="font-bold text-sm flex items-center gap-1.5 text-slate-900 dark:text-white">
                 <ScanBarcode className="w-4 h-4 text-blue-600" />
-                Escanear RG / Código / QR
+                Localizar por Câmera ou RG
               </span>
-              <button type="button" onClick={() => setIsScannerOpen(false)} className="p-1 rounded-lg text-slate-400 hover:text-slate-600">
+              <button
+                type="button"
+                onClick={() => {
+                  stopScanCamera();
+                  setIsScannerOpen(false);
+                }}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-slate-500">Digite ou escaneie o número do RG ou da etiqueta para localizar imediatamente o equipamento na oficina.</p>
+
+            {!cameraActive ? (
+              <button
+                type="button"
+                onClick={startScanCamera}
+                className="w-full py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Abrir Câmera (QR, Barras ou Placa RG)</span>
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <div className="relative rounded-xl overflow-hidden bg-black">
+                  <video ref={scanVideoRef} className="w-full max-h-56 object-cover" muted playsInline />
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div className="w-4/5 h-14 border-2 border-emerald-400 rounded-lg shadow-[0_0_0_9999px_rgba(0,0,0,0.3)]" />
+                  </div>
+                  <canvas ref={scanCanvasRef} className="hidden" />
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={ocrBusy}
+                    onClick={handleOcrCapture}
+                    className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{ocrBusy ? 'Lendo RG...' : 'Ler Placa (OCR)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopScanCamera}
+                    className="px-3 py-2 rounded-xl bg-slate-700 text-white font-bold text-xs flex items-center gap-1"
+                  >
+                    <StopCircle className="w-3.5 h-3.5" />
+                    <span>Parar</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {cameraErr && (
+              <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px]">
+                {cameraErr}
+              </div>
+            )}
+
             <input
               type="text"
-              autoFocus
               value={scanRgInput}
               onChange={(e) => setScanRgInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && scanRgInput.trim()) {
-                  playScannerTone('valid');
-                  setSearch(scanRgInput.trim());
-                  setIsScannerOpen(false);
-                  setScanRgInput('');
+                  applyScannedCode(scanRgInput);
                 }
               }}
-              placeholder="Digite o RG (ex: 12345)..."
+              placeholder="Ou digite o RG / Etiqueta..."
               className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
             />
             <button
               type="button"
               onClick={() => {
-                if (scanRgInput.trim()) {
-                  playScannerTone('valid');
-                  setSearch(scanRgInput.trim());
-                  setIsScannerOpen(false);
-                  setScanRgInput('');
-                }
+                if (scanRgInput.trim()) applyScannedCode(scanRgInput);
               }}
-              className="w-full py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs shadow"
+              className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs shadow"
             >
               Buscar Equipamento
             </button>

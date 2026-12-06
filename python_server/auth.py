@@ -80,7 +80,6 @@ ROLE_DEFAULT_PERMISSIONS = {
     ],
     "TECNICO": [
         "view_oficina",
-        "view_stock",
         "edit_os",
         "manage_attachments",
     ],

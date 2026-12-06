@@ -124,10 +124,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [scanFeedback, setScanFeedback] = useState('');
   const [scanError, setScanError] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
-  const [newInv, setNewInv] = useState({
+  const [newInv, setNewInv] = useState<{
+    title: string;
+    inventory_type: string;
+    cdd_filter: string[];
+    brand_filter: string[];
+    status_filter: string[];
+    condition_filter: string[];
+    responsible_name: string;
+    notes: string;
+  }>({
     title: '',
     inventory_type: 'SEMANAL',
-    cdd_filter: 'TODOS',
+    cdd_filter: [],
+    brand_filter: [],
+    status_filter: [],
+    condition_filter: [],
     responsible_name: user.full_name,
     notes: '',
   });
@@ -172,7 +184,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const canRun = user.role === 'ADMINISTRADOR' || user.permissions.includes('run_inventory');
   const canApprove = user.role === 'ADMINISTRADOR' || user.permissions.includes('approve_inventory');
+  const isAdminOrSupervisor = user.role === 'ADMINISTRADOR' || user.role === 'SUPERVISOR';
   const cddList = catalogs.filter((c) => c.catalog_type === 'CDD');
+  const marcaList = catalogs.filter((c) => c.catalog_type === 'MARCA');
+  const statusList = catalogs.filter((c) => c.catalog_type === 'STATUS');
+  const condList = catalogs.filter((c) => c.catalog_type === 'CONDICAO');
 
   const playFeedback = useCallback(
     (tone: 'valid' | 'duplicate' | 'not_found') => {
@@ -233,18 +249,40 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     e.preventDefault();
     const res = await apiFetch<{ id: number }>('/api/inventories', {
       method: 'POST',
-      body: JSON.stringify(newInv),
+      body: JSON.stringify({
+        ...newInv,
+        cdd_filter: newInv.cdd_filter.length > 0 ? newInv.cdd_filter.join(', ') : 'TODOS',
+        brand_filter: newInv.brand_filter.length > 0 ? newInv.brand_filter.join(', ') : 'TODOS',
+        status_filter: newInv.status_filter.length > 0 ? newInv.status_filter.join(', ') : 'TODOS',
+        condition_filter: newInv.condition_filter.length > 0 ? newInv.condition_filter.join(', ') : 'TODOS',
+      }),
     });
     setCreateOpen(false);
     setNewInv({
       title: '',
       inventory_type: 'SEMANAL',
-      cdd_filter: 'TODOS',
+      cdd_filter: [],
+      brand_filter: [],
+      status_filter: [],
+      condition_filter: [],
       responsible_name: user.full_name,
       notes: '',
     });
     setSelectedId(res.id);
     await loadSessions();
+  };
+
+  const toggleInvFilterOption = (
+    field: 'cdd_filter' | 'brand_filter' | 'status_filter' | 'condition_filter',
+    value: string
+  ) => {
+    setNewInv((prev) => {
+      const current = prev[field];
+      const next = current.includes(value)
+        ? current.filter((item) => item !== value)
+        : [...current, value];
+      return { ...prev, [field]: next };
+    });
   };
 
   const handleStatusChange = async (status: 'ABERTO' | 'PAUSADO' | 'EM_CONFERENCIA' | 'CONCLUIDO') => {
@@ -723,8 +761,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     {detail.inventory.title}{' '}
                     <span className="font-mono text-xs text-slate-500">({detail.inventory.code})</span>
                   </div>
-                  <div className="text-xs text-slate-500">
-                    Responsável: {detail.inventory.responsible_name} · Filtro CDD: {detail.inventory.cdd_filter}
+                  <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                    <span>
+                      Responsável: {detail.inventory.responsible_name} · Filtro CDD: {detail.inventory.cdd_filter}
+                    </span>
+                    {detail.inventory.brand_filter && detail.inventory.brand_filter !== 'TODOS' && (
+                      <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 font-medium">
+                        Marca: {detail.inventory.brand_filter}
+                      </span>
+                    )}
+                    {detail.inventory.status_filter && detail.inventory.status_filter !== 'TODOS' && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-medium">
+                        Status: {detail.inventory.status_filter}
+                      </span>
+                    )}
+                    {detail.inventory.condition_filter && detail.inventory.condition_filter !== 'TODOS' && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 font-medium">
+                        Condição: {detail.inventory.condition_filter}
+                      </span>
+                    )}
                   </div>
                 </div>
                 {canRun && detail.inventory.status !== 'CONCLUIDO' && (
@@ -1206,7 +1261,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleCreate}
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-4"
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display font-semibold text-base">Abrir Novo Inventário</h3>
@@ -1214,7 +1269,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-3 text-sm">
+            <div className="space-y-3 text-sm overflow-y-auto pr-1 flex-1">
               <div>
                 <label className="block text-xs font-medium mb-1">Título *</label>
                 <input
@@ -1225,7 +1280,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">Tipo</label>
                   <select
@@ -1239,32 +1294,173 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium mb-1">CDD</label>
-                  <select
-                    value={newInv.cdd_filter}
-                    onChange={(e) => setNewInv((p) => ({ ...p, cdd_filter: e.target.value }))}
+                  <label className="block text-xs font-medium mb-1">Responsável *</label>
+                  <input
+                    required
+                    value={newInv.responsible_name}
+                    onChange={(e) => setNewInv((p) => ({ ...p, responsible_name: e.target.value }))}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                  >
-                    <option value="TODOS">Todos os CDDs</option>
-                    {cddList.map((c) => (
-                      <option key={c.id} value={c.name}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Responsável</label>
-                <input
-                  required
-                  value={newInv.responsible_name}
-                  onChange={(e) => setNewInv((p) => ({ ...p, responsible_name: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                />
+
+              {/* Multi-select CDDs */}
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    CDDs ({newInv.cdd_filter.length === 0 ? 'Todos' : `${newInv.cdd_filter.length} selecionado(s)`})
+                  </span>
+                  {newInv.cdd_filter.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setNewInv((p) => ({ ...p, cdd_filter: [] }))}
+                      className="text-[11px] font-semibold text-blue-600 hover:underline"
+                    >
+                      Marcar Todos
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {cddList.map((c) => {
+                    const checked = newInv.cdd_filter.includes(c.name);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => toggleInvFilterOption('cdd_filter', c.name)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
+                          checked
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {c.name}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+
+              {isAdminOrSupervisor && (
+                <div className="space-y-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Filtros Avançados (Multi-seleção — Admin / Supervisor)
+                  </div>
+
+                  {/* Multi-select Marcas */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Marcas ({newInv.brand_filter.length === 0 ? 'Todas' : `${newInv.brand_filter.length} selecionada(s)`})
+                      </span>
+                      {newInv.brand_filter.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNewInv((p) => ({ ...p, brand_filter: [] }))}
+                          className="text-[11px] font-semibold text-blue-600 hover:underline"
+                        >
+                          Limpar (Todas)
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                      {marcaList.map((m) => {
+                        const checked = newInv.brand_filter.includes(m.name);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => toggleInvFilterOption('brand_filter', m.name)}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition ${
+                              checked
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {m.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Multi-select Status */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Status ({newInv.status_filter.length === 0 ? 'Todos' : `${newInv.status_filter.length} selecionado(s)`})
+                      </span>
+                      {newInv.status_filter.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNewInv((p) => ({ ...p, status_filter: [] }))}
+                          className="text-[11px] font-semibold text-blue-600 hover:underline"
+                        >
+                          Limpar (Todos)
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {statusList.map((s) => {
+                        const checked = newInv.status_filter.includes(s.name);
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => toggleInvFilterOption('status_filter', s.name)}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition ${
+                              checked
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {s.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Multi-select Condição */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Condição / Situação ({newInv.condition_filter.length === 0 ? 'Todas' : `${newInv.condition_filter.length} selecionada(s)`})
+                      </span>
+                      {newInv.condition_filter.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNewInv((p) => ({ ...p, condition_filter: [] }))}
+                          className="text-[11px] font-semibold text-blue-600 hover:underline"
+                        >
+                          Limpar (Todas)
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {condList.map((c) => {
+                        const checked = newInv.condition_filter.includes(c.name);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => toggleInvFilterOption('condition_filter', c.name)}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition ${
+                              checked
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {c.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setCreateOpen(false)}

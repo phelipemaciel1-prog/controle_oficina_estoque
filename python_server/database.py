@@ -47,6 +47,10 @@ def create_sync_snapshot_backup(conn: sqlite3.Connection, actor_name: str, notes
     db_path = get_db_path()
     if not db_path.exists():
         return None
+    try:
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+    except Exception:
+        pass
     stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     fname = f"tec_snapshot_{stamp}.zip"
     zip_path = Path(paths["backups"]) / fname

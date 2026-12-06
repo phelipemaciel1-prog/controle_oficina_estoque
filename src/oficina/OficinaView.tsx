@@ -30,6 +30,7 @@ import {
   type ServiceOrder,
 } from './types';
 import {
+  buildAttachmentFileName,
   deleteAllOrderAttachments,
   renameOrderAttachmentsLocally,
   saveAutoBackupSnapshot,
@@ -347,23 +348,20 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     [openOrders]
   );
 
-  // RGs que já possuem OS Orçamento ou OS Reprocesso lançada na Oficina (em aberto ou histórico recente)
-  const rgsWithOsInOficina = useMemo(() => {
+  // RGs que já possuem ordem em aberto na Oficina
+  const openOrderRgsInOficina = useMemo(() => {
     const set = new Set<string>();
-    for (const o of orders) {
+    for (const o of openOrders) {
       const k = normalizeRgKey(o.rg);
-      if (!k) continue;
-      if ((o.osOrcamento || '').trim() || (o.osReprocesso || '').trim()) {
-        set.add(k);
-      }
+      if (k) set.add(k);
     }
     return set;
-  }, [orders]);
+  }, [openOrders]);
 
-  // Equipamentos em manutenção no Estoque que ainda NÃO têm OS (nem Orçamento nem Reprocesso) na Oficina
+  // Equipamentos em manutenção no Estoque que ainda NÃO possuem ordem em aberto na Oficina
   const stockMaintWithoutOs = useMemo(
-    () => stockMaintenance.filter((eq) => !rgsWithOsInOficina.has(normalizeRgKey(eq.rg))),
-    [stockMaintenance, rgsWithOsInOficina]
+    () => stockMaintenance.filter((eq) => !openOrderRgsInOficina.has(normalizeRgKey(eq.rg))),
+    [stockMaintenance, openOrderRgsInOficina]
   );
 
   const displayedMaintList = useMemo(() => {
@@ -431,33 +429,49 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
   const handleSaveOrder = (order: ServiceOrder) => {
     const exists = orders.some((o) => o.id === order.id);
     if (exists && !canEditOs) return;
-    if (!exists && !canCreateOs) return;
+    if (!exists && !canCreateOs && !(user.role === 'TECNICO' && order.stockOrigin)) return;
 
     const existing = orders.find((o) => o.id === order.id);
     const oldOs = (existing?.osOrcamento || '').trim();
     const newOs = (order.osOrcamento || '').trim();
-    if (existing && oldOs && newOs && oldOs !== newOs) {
+    let finalOrder: ServiceOrder = { ...order };
+    const stamp = getNowTimestampPtBr();
+    const extraHistory: ServiceOrder['historico'] = [];
+
+    if (newOs && newOs !== oldOs && (existing || (order.anexos && order.anexos.length > 0))) {
       void renameOrderAttachmentsLocally(order.id, oldOs, newOs, order.rg);
       void updateServerOsNumber(order.id, oldOs, newOs, order.rg);
+      finalOrder = {
+        ...finalOrder,
+        anexos: (finalOrder.anexos || []).map((a) => ({
+          ...a,
+          fileName: buildAttachmentFileName(finalOrder, a.slot, a.fileName),
+        })),
+      };
+      extraHistory.push({
+        at: stamp,
+        action: `OS Orçamento alterada por ${user.full_name}`,
+        detail: `De "${oldOs || '(sem OS)'}" para "${newOs}" · Anexos e Estoque atualizados`,
+      });
     }
+
     void syncTechnicianParecerToServer({
-      orderId: order.id,
-      rg: order.rg,
-      parecerTecnico: order.parecerTecnico,
-      situacao: order.situacaoAtual,
-      observacoes: order.observacoes,
-      temperaturaFinal: order.temperaturaFinal,
+      orderId: finalOrder.id,
+      rg: finalOrder.rg,
+      parecerTecnico: finalOrder.parecerTecnico,
+      situacao: finalOrder.situacaoAtual,
+      observacoes: finalOrder.observacoes,
+      temperaturaFinal: finalOrder.temperaturaFinal,
     });
 
-    const stamp = getNowTimestampPtBr();
     const historyEntry = {
       at: stamp,
       action: exists ? `Editada por ${user.full_name}` : `Criada por ${user.full_name}`,
-      detail: `${order.situacaoAtual || 'EM ABERTO'}${order.tecnicoResponsavel ? ` • Técnico: ${order.tecnicoResponsavel}` : ''}`,
+      detail: `${finalOrder.situacaoAtual || 'EM ABERTO'}${finalOrder.tecnicoResponsavel ? ` • Técnico: ${finalOrder.tecnicoResponsavel}` : ''}`,
     };
     const withHistory: ServiceOrder = {
-      ...order,
-      historico: [...(order.historico || []), historyEntry],
+      ...finalOrder,
+      historico: [...(finalOrder.historico || []), ...extraHistory, historyEntry],
     };
 
     const nextList = exists
@@ -535,7 +549,8 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
 
     const existingOrder = orders.find((o) => o.id === orderId);
     const oldOs = (existingOrder?.osOrcamento || '').trim();
-    if (field === 'osOrcamento' && value.trim() && value.trim() !== oldOs) {
+    const osRenamed = field === 'osOrcamento' && value.trim() && value.trim() !== oldOs;
+    if (osRenamed) {
       void renameOrderAttachmentsLocally(orderId, oldOs, value.trim(), existingOrder?.rg || '');
       void updateServerOsNumber(orderId, oldOs, value.trim(), existingOrder?.rg || '');
     }
@@ -555,13 +570,23 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     const nextList = orders.map((o) => {
       if (o.id !== orderId) return o;
       const updated = { ...o, [field]: value };
+      if (osRenamed && updated.anexos && updated.anexos.length > 0) {
+        updated.anexos = updated.anexos.map((a) => ({
+          ...a,
+          fileName: buildAttachmentFileName(updated, a.slot, a.fileName),
+        }));
+      }
       if (isOrderCompleted(updated) && !updated.dataFinalizacao) {
         updated.dataFinalizacao = getTodayFormatted();
         finalizedOrder = updated;
       }
       updated.historico = [
         ...(o.historico || []),
-        { at: stamp, action: `Campo ${String(field)} alterado`, detail: value || '(vazio)' },
+        {
+          at: stamp,
+          action: osRenamed ? `OS Orçamento alterada por ${user.full_name}` : `Campo ${String(field)} alterado`,
+          detail: osRenamed ? `De "${oldOs || '(sem OS)'}" para "${value.trim()}"` : value || '(vazio)',
+        },
       ];
       return updated;
     });
@@ -771,9 +796,13 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     setIsOrderModalOpen(true);
   };
 
+  const isTechnicianRole = user.role === 'TECNICO';
+  const effectiveMobileTechMode = isTechnicianRole ? true : isMobileTechMode;
+
   return (
     <div className="space-y-4 text-slate-900 dark:text-slate-100">
-      {/* KPI Strip — padrão Controle de Estoque */}
+      {/* KPI Strip — oculto para perfil TECNICO */}
+      {!isTechnicianRole && (
       <div className="no-print grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         <button
           type="button"
@@ -885,8 +914,10 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
           </div>
         </button>
       </div>
+      )}
 
-      {/* Cabeçalho de ações e sub-abas — padrão Controle de Estoque */}
+      {/* Cabeçalho de ações e sub-abas — oculto para perfil TECNICO */}
+      {!isTechnicianRole && (
       <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Sub-abas da Oficina */}
@@ -1148,6 +1179,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {toastMsg && (
         <div className="no-print p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
@@ -1158,7 +1190,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
         </div>
       )}
 
-      {stockConcludePrompt && (
+      {!isTechnicianRole && stockConcludePrompt && (
         <div className="no-print p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <strong>Equipamento RG {stockConcludePrompt.rg}</strong> está como <em>Em manutenção</em> no Estoque. Deseja atualizar a condição dele agora?
@@ -1189,7 +1221,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
         </div>
       )}
 
-      {focusedRg && (
+      {!isTechnicianRole && focusedRg && (
         <div className="no-print p-3 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 flex flex-wrap items-center justify-between gap-2">
           <span>
             Filtro direto do Estoque ativo para o equipamento <strong className="font-mono">RG {focusedRg}</strong>.
@@ -1206,7 +1238,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
       )}
 
       {/* Painel Enxuto Mobile do Técnico OU Sub-abas normais da Oficina */}
-      {isMobileTechMode ? (
+      {effectiveMobileTechMode ? (
         <div className="space-y-4">
           <MobileTechnicianView
             orders={orders}
@@ -1216,7 +1248,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
             stockMaintenanceEquipments={stockMaintWithoutOs}
             onSaveOrder={handleSaveOrder}
             onRefresh={() => syncFromServer(true)}
-            onExitToFullView={() => setIsMobileTechMode(false)}
+            onExitToFullView={isTechnicianRole ? undefined : () => setIsMobileTechMode(false)}
           />
         </div>
       ) : (

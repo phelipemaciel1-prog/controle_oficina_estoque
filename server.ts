@@ -314,6 +314,34 @@ app.put('/api/preferences/columns', authenticateMiddleware, (req: AuthenticatedR
   res.json(payload);
 });
 
+app.get('/api/preferences/theme', authenticateMiddleware, (req: AuthenticatedRequest, res) => {
+  const row = getDb()
+    .prepare("SELECT value_json FROM user_preferences WHERE user_id = ? AND pref_key = 'user_theme'")
+    .get(req.user!.id) as { value_json: string } | undefined;
+  if (!row) {
+    res.json({ theme: null });
+    return;
+  }
+  try {
+    res.json({ theme: JSON.parse(row.value_json) });
+  } catch {
+    res.json({ theme: null });
+  }
+});
+
+app.put('/api/preferences/theme', authenticateMiddleware, (req: AuthenticatedRequest, res) => {
+  const payload = req.body && typeof req.body === 'object' ? req.body : {};
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(`
+      INSERT INTO user_preferences (user_id, pref_key, value_json, updated_at)
+      VALUES (?, 'user_theme', ?, ?)
+      ON CONFLICT(user_id, pref_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+    `)
+    .run(req.user!.id, JSON.stringify(payload), now);
+  res.json({ ok: true, theme: payload });
+});
+
 // Equipments listing, KPIs & search
 const ALLOWED_SORT_COLUMNS = new Set([
   'cdd',
@@ -1506,42 +1534,75 @@ app.get('/api/inventories', authenticateMiddleware, requirePermission('view_stoc
   res.json({ inventories: sessions });
 });
 
+function parseMultiFilter(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(
+        raw
+          .map((v) => String(v || '').trim())
+          .filter((v) => v && v.toUpperCase() !== 'TODOS')
+      )
+    );
+  }
+  const s = String(raw || '').trim();
+  if (!s || s.toUpperCase() === 'TODOS') return [];
+  if (s.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(s);
+      if (Array.isArray(parsed)) return parseMultiFilter(parsed);
+    } catch {
+      // fallback to split
+    }
+  }
+  return Array.from(
+    new Set(
+      s
+        .split(',')
+        .map((v) => v.trim())
+        .filter((v) => v && v.toUpperCase() !== 'TODOS')
+    )
+  );
+}
+
+function appendMultiInClause(column: string, values: string[], params: unknown[]): string {
+  if (values.length === 0) return '';
+  if (values.length === 1) {
+    params.push(values[0]);
+    return ` AND ${column} = ?`;
+  }
+  params.push(...values);
+  return ` AND ${column} IN (${values.map(() => '?').join(', ')})`;
+}
+
 app.post('/api/inventories', authenticateMiddleware, requirePermission('run_inventory'), (req: AuthenticatedRequest, res) => {
   const { title, inventory_type, cdd_filter, brand_filter, status_filter, condition_filter, responsible_name, participants, notes } = req.body as {
     title?: string;
     inventory_type?: string;
-    cdd_filter?: string;
-    brand_filter?: string;
-    status_filter?: string;
-    condition_filter?: string;
+    cdd_filter?: string | string[];
+    brand_filter?: string | string[];
+    status_filter?: string | string[];
+    condition_filter?: string | string[];
     responsible_name?: string;
     participants?: string[];
     notes?: string;
   };
   const db = getDb();
-  const cdd = cdd_filter && cdd_filter.trim() ? cdd_filter.trim() : 'TODOS';
-  const brand = brand_filter && brand_filter.trim() ? brand_filter.trim() : 'TODOS';
-  const status = status_filter && status_filter.trim() ? status_filter.trim() : 'TODOS';
-  const condition = condition_filter && condition_filter.trim() ? condition_filter.trim() : 'TODOS';
+  const cddVals = parseMultiFilter(cdd_filter);
+  const brandVals = parseMultiFilter(brand_filter);
+  const statusVals = parseMultiFilter(status_filter);
+  const condVals = parseMultiFilter(condition_filter);
+
+  const cdd = cddVals.length > 0 ? cddVals.join(', ') : 'TODOS';
+  const brand = brandVals.length > 0 ? brandVals.join(', ') : 'TODOS';
+  const status = statusVals.length > 0 ? statusVals.join(', ') : 'TODOS';
+  const condition = condVals.length > 0 ? condVals.join(', ') : 'TODOS';
 
   let countSql = 'SELECT COUNT(*) as c FROM equipments WHERE is_active = 1';
   const countParams: unknown[] = [];
-  if (cdd !== 'TODOS') {
-    countSql += ' AND cdd = ?';
-    countParams.push(cdd);
-  }
-  if (brand !== 'TODOS') {
-    countSql += ' AND logomarca = ?';
-    countParams.push(brand);
-  }
-  if (status !== 'TODOS') {
-    countSql += ' AND status = ?';
-    countParams.push(status);
-  }
-  if (condition !== 'TODOS') {
-    countSql += ' AND condicao = ?';
-    countParams.push(condition);
-  }
+  countSql += appendMultiInClause('cdd', cddVals, countParams);
+  countSql += appendMultiInClause('logomarca', brandVals, countParams);
+  countSql += appendMultiInClause('status', statusVals, countParams);
+  countSql += appendMultiInClause('condicao', condVals, countParams);
   const expectedCount = db.prepare(countSql).get(...countParams) as { c: number };
 
   const now = new Date();
@@ -1584,29 +1645,17 @@ app.get('/api/inventories/:id', authenticateMiddleware, requirePermission('view_
     return;
   }
 
-  const cddFilter = String(inv.cdd_filter || 'TODOS');
-  const brandFilter = String(inv.brand_filter || 'TODOS');
-  const statusFilter = String(inv.status_filter || 'TODOS');
-  const condFilter = String(inv.condition_filter || 'TODOS');
+  const cddVals = parseMultiFilter(inv.cdd_filter);
+  const brandVals = parseMultiFilter(inv.brand_filter);
+  const statusVals = parseMultiFilter(inv.status_filter);
+  const condVals = parseMultiFilter(inv.condition_filter);
 
   let eqSql = 'SELECT id, rg, cdd, logomarca, modelo, etiqueta, status, condicao FROM equipments WHERE is_active = 1';
   const eqParams: unknown[] = [];
-  if (cddFilter !== 'TODOS') {
-    eqSql += ' AND cdd = ?';
-    eqParams.push(cddFilter);
-  }
-  if (brandFilter !== 'TODOS') {
-    eqSql += ' AND logomarca = ?';
-    eqParams.push(brandFilter);
-  }
-  if (statusFilter !== 'TODOS') {
-    eqSql += ' AND status = ?';
-    eqParams.push(statusFilter);
-  }
-  if (condFilter !== 'TODOS') {
-    eqSql += ' AND condicao = ?';
-    eqParams.push(condFilter);
-  }
+  eqSql += appendMultiInClause('cdd', cddVals, eqParams);
+  eqSql += appendMultiInClause('logomarca', brandVals, eqParams);
+  eqSql += appendMultiInClause('status', statusVals, eqParams);
+  eqSql += appendMultiInClause('condicao', condVals, eqParams);
   eqSql += ' ORDER BY cdd, rg';
   const expectedEquipments = db.prepare(eqSql).all(...eqParams) as Array<Record<string, unknown>>;
 
@@ -2731,24 +2780,47 @@ app.post(
       // Extract program payload ONLY to stageDir/app (never touching paths.root TEC data!)
       const stagedAppDir = path.join(stageDir, 'program_files');
       fs.mkdirSync(stagedAppDir, { recursive: true });
-      if (ext === '.zip') {
-        const zip = new AdmZip(file.buffer);
-        const rawEntries = zip.getEntries();
+      let setupExeTarget: string | null = null;
+
+      const extractBundleBuffer = (buf: Buffer) => {
+        const zip = new AdmZip(buf);
+        const rawEntries = zip.getEntries().filter((e) => !e.isDirectory);
+        const nestedSetup = rawEntries.find((e) => /setup.*\.exe$/i.test(path.basename(e.entryName)));
+        if (nestedSetup) {
+          setupExeTarget = path.join(stagedAppDir, path.basename(nestedSetup.entryName));
+          fs.writeFileSync(setupExeTarget, nestedSetup.getData());
+          return;
+        }
+        const nestedBundle = rawEntries.find((e) => e.entryName.toLowerCase().endsWith('controleestoquetec-windows-x64.zip'));
+        if (nestedBundle) {
+          extractBundleBuffer(nestedBundle.getData());
+          return;
+        }
         const cleanNames = rawEntries.map((e) => e.entryName.replace(/\\/g, '/').replace(/^\/+/, ''));
         const firstSegs = cleanNames.map((n) => n.split('/')[0]).filter(Boolean);
         const commonPrefix = firstSegs.length > 0 && firstSegs.every((s) => s === firstSegs[0]) ? firstSegs[0] + '/' : '';
 
         for (const entry of rawEntries) {
-          if (entry.isDirectory) continue;
           const cn = entry.entryName.replace(/\\/g, '/').replace(/^\/+/, '');
           const norm = commonPrefix && cn.startsWith(commonPrefix) ? cn.slice(commonPrefix.length) : cn;
           if (!norm || norm.startsWith('TEC/') || norm.includes('tec_estoque.db')) {
-            continue; // Absolute Zero Data Loss guard: never extract DB or TEC data from update zip
+            continue;
+          }
+          if (norm.toLowerCase().endsWith('controleestoquetec.exe')) {
+            fs.writeFileSync(path.join(stagedAppDir, 'ControleEstoqueTEC.exe'), entry.getData());
+            continue;
           }
           const dest = resolveSafeSubpath(stagedAppDir, norm);
           fs.mkdirSync(path.dirname(dest), { recursive: true });
           fs.writeFileSync(dest, entry.getData());
         }
+      };
+
+      if (ext === '.zip') {
+        extractBundleBuffer(file.buffer);
+      } else if (/setup/i.test(file.originalname)) {
+        setupExeTarget = path.join(stagedAppDir, path.basename(file.originalname));
+        fs.copyFileSync(pkgTarget, setupExeTarget);
       } else {
         fs.copyFileSync(pkgTarget, path.join(stagedAppDir, 'ControleEstoqueTEC.exe'));
       }
@@ -2757,7 +2829,18 @@ app.post(
       const appDir = process.cwd();
       const swapBat = path.join(stageDir, 'aplicar_atualizacao_e_reiniciar.bat');
       const rollbackHint = path.join(paths.backups, backupResult.filename);
-      const scriptContent = `@echo off
+      const scriptContent = setupExeTarget
+        ? `@echo off
+title ESTOQUE TEC - Atualizando Sistema
+timeout /t 2 /nobreak >nul
+taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1
+timeout /t 2 /nobreak >nul
+"${setupExeTarget}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+if exist "${appDir}\\iniciar_servidor.bat" (
+  start "" "${appDir}\\iniciar_servidor.bat"
+)
+`
+        : `@echo off
 title ESTOQUE TEC - Aplicando Atualizacao Segura
 timeout /t 2 /nobreak >nul
 taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1
@@ -3560,7 +3643,10 @@ app.post(
         | { id: number; rg: string; tag_comment: string }
         | undefined;
       if (eq) {
-        const comment = `[Oficina: ${cleanParecer || cleanSituacao}]${cleanObs ? ` ${cleanObs}` : ''}`;
+        const prevTag = String(eq.tag_comment || '').trim();
+        const oficinaPart = `[Oficina: ${cleanParecer || cleanSituacao}]${cleanObs ? ` ${cleanObs}` : ''}`;
+        const cleanedPrev = prevTag.replace(/\[Oficina:[^\]]*\].*$/, '').replace(/[\s|·-]+$/, '').trim();
+        const comment = cleanedPrev ? `${cleanedPrev} | ${oficinaPart}` : oficinaPart;
         db.prepare('UPDATE equipments SET tag_comment = ?, updated_at = ?, updated_by = ? WHERE rg = ?').run(
           comment,
           now,

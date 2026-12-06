@@ -1,22 +1,28 @@
-import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, BookmarkPlus, Eye, EyeOff, RotateCcw, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, BookmarkPlus, Eye, EyeOff, Globe, RotateCcw, Trash2, X } from 'lucide-react';
 import { DEFAULT_VISIBLE_COLUMNS, MASTER_COLUMNS } from '../lib/columns';
-import type { CatalogItem, ColumnPreferences } from '../types';
+import type { CatalogItem, ColumnPreferences, StockColumnsAdminConfig } from '../types';
 
 interface ColumnConfiguratorModalProps {
   open: boolean;
   prefs: ColumnPreferences;
   customFieldCatalogs: CatalogItem[];
+  isAdmin?: boolean;
+  adminConfig?: StockColumnsAdminConfig;
   onClose: () => void;
   onSave: (next: ColumnPreferences) => Promise<void>;
+  onSaveAdminConfig?: (cfg: StockColumnsAdminConfig) => Promise<void>;
 }
 
 export const ColumnConfiguratorModal: React.FC<ColumnConfiguratorModalProps> = ({
   open,
   prefs,
   customFieldCatalogs,
+  isAdmin = false,
+  adminConfig,
   onClose,
   onSave,
+  onSaveAdminConfig,
 }) => {
   const allDefs = [
     ...MASTER_COLUMNS,
@@ -39,7 +45,23 @@ export const ColumnConfiguratorModal: React.FC<ColumnConfiguratorModalProps> = (
   });
   const [presets, setPresets] = useState(prefs.presets || []);
   const [presetName, setPresetName] = useState('');
+  const [customLabels, setCustomLabels] = useState<Record<string, string>>(adminConfig?.labels || {});
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setVisible(prefs.visibleColumns);
+      const existing = new Set(prefs.columnOrder);
+      const merged = [...prefs.columnOrder];
+      for (const def of allDefs) {
+        if (!existing.has(def.key)) merged.push(def.key);
+      }
+      setOrder(merged.filter((k) => allDefs.some((d) => d.key === k)));
+      setPresets(prefs.presets || []);
+      setCustomLabels(adminConfig?.labels || {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   if (!open) return null;
 
@@ -81,6 +103,19 @@ export const ColumnConfiguratorModal: React.FC<ColumnConfiguratorModalProps> = (
     setVisible([...DEFAULT_VISIBLE_COLUMNS]);
     const rest = allDefs.map((d) => d.key).filter((k) => !DEFAULT_VISIBLE_COLUMNS.includes(k));
     setOrder([...DEFAULT_VISIBLE_COLUMNS, ...rest]);
+    if (isAdmin) {
+      setCustomLabels({});
+    }
+  };
+
+  const buildCleanedLabels = () => {
+    const cleaned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(customLabels)) {
+      const t = v.trim();
+      const base = allDefs.find((d) => d.key === k)?.label;
+      if (t && t !== base) cleaned[k] = t;
+    }
+    return cleaned;
   };
 
   const handleConfirm = async () => {
@@ -90,6 +125,34 @@ export const ColumnConfiguratorModal: React.FC<ColumnConfiguratorModalProps> = (
         visibleColumns: order.filter((k) => visible.includes(k)),
         columnOrder: order,
         presets,
+      });
+      if (isAdmin && onSaveAdminConfig) {
+        await onSaveAdminConfig({
+          labels: buildCleanedLabels(),
+          defaultVisible: adminConfig?.defaultVisible,
+          defaultOrder: adminConfig?.defaultOrder,
+        });
+      }
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveGlobalAdmin = async () => {
+    if (!isAdmin || !onSaveAdminConfig) return;
+    setSaving(true);
+    try {
+      const nextVisible = order.filter((k) => visible.includes(k));
+      await onSave({
+        visibleColumns: nextVisible,
+        columnOrder: order,
+        presets,
+      });
+      await onSaveAdminConfig({
+        labels: buildCleanedLabels(),
+        defaultVisible: nextVisible,
+        defaultOrder: order,
       });
       onClose();
     } finally {
@@ -106,7 +169,7 @@ export const ColumnConfiguratorModal: React.FC<ColumnConfiguratorModalProps> = (
               Personalizar Colunas do Painel
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Escolha quais colunas do Log Smart ficam visíveis e ajuste a ordem (também é possível arrastar os cabeçalhos na tabela).
+              Escolha visibilidade e ordem das colunas{isAdmin ? ' e edite o nome de cada coluna globalmente (Admin)' : ''}.
             </p>
           </div>
           <button
@@ -186,29 +249,47 @@ export const ColumnConfiguratorModal: React.FC<ColumnConfiguratorModalProps> = (
               const def = allDefs.find((d) => d.key === key);
               if (!def) return null;
               const isVis = visible.includes(key);
+              const displayLabel = customLabels[key] !== undefined ? customLabels[key] : def.label;
               return (
                 <div
                   key={key}
-                  className="flex items-center justify-between px-3 py-2 text-sm hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-sm hover:bg-slate-50 dark:hover:bg-slate-800/60"
                 >
                   <button
                     type="button"
                     onClick={() => toggleColumn(key)}
-                    className="flex items-center gap-2.5 text-left flex-1 min-w-0"
+                    className="flex items-center gap-2 text-left shrink-0"
+                    title={isVis ? 'Ocultar coluna' : 'Mostrar coluna'}
                   >
                     {isVis ? (
                       <Eye className="w-4 h-4 text-blue-600 shrink-0" />
                     ) : (
                       <EyeOff className="w-4 h-4 text-slate-400 shrink-0" />
                     )}
-                    <span className={isVis ? 'font-medium text-slate-900 dark:text-slate-100' : 'text-slate-500'}>
-                      {def.label}
-                    </span>
-                    {DEFAULT_VISIBLE_COLUMNS.includes(key) && (
-                      <span className="text-[10px] font-mono text-slate-400">padrão</span>
-                    )}
                   </button>
-                  <div className="flex items-center gap-1">
+                  <div className="flex-1 min-w-0 flex items-center gap-2">
+                    {isAdmin ? (
+                      <input
+                        type="text"
+                        value={displayLabel}
+                        onChange={(e) =>
+                          setCustomLabels((prev) => ({ ...prev, [key]: e.target.value }))
+                        }
+                        placeholder={def.label}
+                        className={`w-full px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 ${
+                          isVis ? 'font-medium text-slate-900 dark:text-slate-100' : 'text-slate-500'
+                        }`}
+                      />
+                    ) : (
+                      <span className={isVis ? 'font-medium text-slate-900 dark:text-slate-100 truncate' : 'text-slate-500 truncate'}>
+                        {displayLabel || def.label}
+                      </span>
+                    )}
+                    {DEFAULT_VISIBLE_COLUMNS.includes(key) && (
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">padrão</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       disabled={idx === 0}
@@ -234,19 +315,31 @@ export const ColumnConfiguratorModal: React.FC<ColumnConfiguratorModalProps> = (
           </div>
         </div>
 
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
           >
             Cancelar
           </button>
+          {isAdmin && onSaveAdminConfig && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSaveGlobalAdmin}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
+              title="Salva os nomes das colunas e define esta disposição como padrão para a equipe"
+            >
+              <Globe className="w-4 h-4" />
+              {saving ? 'Salvando...' : 'Salvar Nomes e Padrão Global (Admin)'}
+            </button>
+          )}
           <button
             type="button"
             disabled={saving}
             onClick={handleConfirm}
-            className="px-4 py-2 text-sm font-medium text-white rounded-lg"
+            className="px-4 py-2 text-xs sm:text-sm font-medium text-white rounded-lg"
             style={{ backgroundColor: 'var(--tec-button-bg)' }}
           >
             {saving ? 'Salvando...' : 'Aplicar Colunas'}

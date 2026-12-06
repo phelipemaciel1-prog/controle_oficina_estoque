@@ -168,7 +168,53 @@ export interface AppConfig {
   whatsappIncludeExtraDetails?: boolean;
   whatsappCleanFormatMigrated?: boolean;
   lastManualBackupAt?: string;
+  technicianFilterMode?: 'TODOS' | 'SELECIONADOS';
+  technicianVisibleRgs?: string[];
+  oficinaColumns?: OficinaColumnConfig[];
 }
+
+export type OficinaColumnKey =
+  | 'dataAvaliacao'
+  | 'dataFinalizacao'
+  | 'cdd'
+  | 'osOrcamento'
+  | 'osReprocesso'
+  | 'rg'
+  | 'marca'
+  | 'modelo'
+  | 'parecerTecnico'
+  | 'statusChecklist'
+  | 'statusOS'
+  | 'situacaoAtual'
+  | 'tecnicoResponsavel'
+  | 'resumoPecas'
+  | 'observacoes'
+  | 'temperaturaFinal';
+
+export interface OficinaColumnConfig {
+  key: OficinaColumnKey;
+  label: string;
+  visible: boolean;
+}
+
+export const DEFAULT_OFICINA_COLUMNS: OficinaColumnConfig[] = [
+  { key: 'dataAvaliacao', label: 'Data', visible: true },
+  { key: 'dataFinalizacao', label: 'Dt. Finaliz.', visible: true },
+  { key: 'cdd', label: 'CDD', visible: true },
+  { key: 'osOrcamento', label: 'OS Orçamento', visible: true },
+  { key: 'osReprocesso', label: 'OS Reprocesso', visible: true },
+  { key: 'rg', label: 'RG', visible: true },
+  { key: 'marca', label: 'Logo', visible: true },
+  { key: 'modelo', label: 'Modelo', visible: true },
+  { key: 'parecerTecnico', label: 'Parecer', visible: true },
+  { key: 'statusChecklist', label: 'Checklist', visible: true },
+  { key: 'statusOS', label: 'Status OS', visible: true },
+  { key: 'situacaoAtual', label: 'Situação', visible: true },
+  { key: 'tecnicoResponsavel', label: 'Técnico', visible: true },
+  { key: 'resumoPecas', label: 'Resumo Peças', visible: true },
+  { key: 'observacoes', label: 'Observações', visible: false },
+  { key: 'temperaturaFinal', label: 'Temp. Final', visible: false },
+];
 
 export function getEffectiveFeatures(config?: Partial<AppConfig>): FeatureTogglesConfig {
   return {
@@ -567,6 +613,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   whatsappIncludeExtraDetails: false,
   whatsappCleanFormatMigrated: true,
   lastManualBackupAt: '',
+  oficinaColumns: DEFAULT_OFICINA_COLUMNS,
 };
 
 export const CHECKLIST_PARTS: string[] = [

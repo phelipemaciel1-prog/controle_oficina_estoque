@@ -1,9 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import * as XLSX from 'xlsx';
 import {
   ServiceOrder,
   AppConfig,
   DEFAULT_SITUATION_COLORS,
   DEFAULT_TECHNICIANS,
+  DEFAULT_OFICINA_COLUMNS,
+  OficinaColumnConfig,
   isOrderCompleted,
   getRowSituationStyle,
   getEffectiveFeatures,
@@ -24,6 +27,7 @@ import {
   CheckCircle2,
   RotateCcw,
   FilterX,
+  FileSpreadsheet,
   Layers,
   Printer,
   Paperclip,
@@ -81,7 +85,9 @@ type EditableField =
   | 'statusOS'
   | 'situacaoAtual'
   | 'tecnicoResponsavel'
-  | 'resumoPecas';
+  | 'resumoPecas'
+  | 'observacoes'
+  | 'temperaturaFinal';
 
 function parseBrDate(val: string): number {
   const clean = (val || '').trim();
@@ -745,6 +751,39 @@ export const CompletedTableView: React.FC<CompletedTableViewProps> = ({
               <span>Imprimir Linhas</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                const cols = (
+                  config.oficinaColumns && config.oficinaColumns.length > 0
+                    ? config.oficinaColumns
+                    : DEFAULT_OFICINA_COLUMNS
+                ).filter(
+                  (c) =>
+                    c.visible &&
+                    (features.technicianAndTimeline || c.key !== 'tecnicoResponsavel')
+                );
+                const sheetCols = cols.length > 0 ? cols : DEFAULT_OFICINA_COLUMNS.filter((c) => c.visible);
+                const rows = selectedOrders.map((o) => {
+                  const row: Record<string, string> = {};
+                  for (const c of sheetCols) {
+                    const val = (o as unknown as Record<string, unknown>)[c.key];
+                    row[c.label] = val !== undefined && val !== null ? String(val) : '';
+                  }
+                  return row;
+                });
+                const ws = XLSX.utils.json_to_sheet(rows);
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, 'Oficina_Concluidas');
+                XLSX.writeFile(wb, `Oficina_Concluidas_Selecao_${new Date().toISOString().slice(0, 10)}.xlsx`);
+              }}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold flex items-center space-x-1 transition"
+              title="Baixar planilha Excel (.xlsx) apenas com os itens selecionados"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Planilha (.xlsx)</span>
+            </button>
+
             {features.refrigerationChecklistAndQr && onOpenBatchQrLabels && (
               <button
                 type="button"
@@ -930,6 +969,418 @@ export const CompletedTableView: React.FC<CompletedTableViewProps> = ({
       </div>
 
       {/* Desktop Table (>= md) — padrão Controle de Estoque */}
+      {(() => {
+        const activeColumns: OficinaColumnConfig[] = (
+          config.oficinaColumns && config.oficinaColumns.length > 0
+            ? config.oficinaColumns
+            : DEFAULT_OFICINA_COLUMNS
+        ).filter(
+          (c) =>
+            c.visible &&
+            (features.technicianAndTimeline || c.key !== 'tecnicoResponsavel')
+        );
+        const tableCols =
+          activeColumns.length > 0
+            ? activeColumns
+            : DEFAULT_OFICINA_COLUMNS.filter((c) => c.visible);
+
+        const renderHeaderCol = (col: OficinaColumnConfig) => {
+          const sortable = col.key !== 'resumoPecas' && col.key !== 'observacoes' && col.key !== 'temperaturaFinal';
+          let extraCls = '';
+          if (col.key === 'osOrcamento') {
+            extraCls = 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300';
+          } else if (col.key === 'osReprocesso') {
+            extraCls = 'bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300';
+          }
+          return (
+            <th
+              key={col.key}
+              onClick={sortable ? () => handleSort(col.key) : undefined}
+              className={`py-2.5 px-2 ${sortable ? 'cursor-pointer hover:text-slate-900 dark:hover:text-white select-none' : ''} whitespace-nowrap ${extraCls}`}
+            >
+              <div className="flex items-center space-x-1">
+                <span>{col.label}</span>
+                {sortable && <SortIcon field={col.key} />}
+              </div>
+            </th>
+          );
+        };
+
+        const renderFilterCol = (col: OficinaColumnConfig) => {
+          switch (col.key) {
+            case 'dataAvaliacao':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <input
+                    type="text"
+                    placeholder="Aval..."
+                    value={filterDataAval}
+                    onChange={e => { setFilterDataAval(e.target.value); setCurrentPage(1); }}
+                    className="w-16 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
+                  />
+                </th>
+              );
+            case 'dataFinalizacao':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <input
+                    type="text"
+                    placeholder="Fim..."
+                    value={filterDataFinal}
+                    onChange={e => { setFilterDataFinal(e.target.value); setCurrentPage(1); }}
+                    className="w-20 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
+                  />
+                </th>
+              );
+            case 'cdd':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <select
+                    value={filterCDD}
+                    onChange={e => { setFilterCDD(e.target.value); setCurrentPage(1); }}
+                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">Todos</option>
+                    {uniqueValues.cdds.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </th>
+              );
+            case 'osOrcamento':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <input
+                    type="text"
+                    placeholder="Orç..."
+                    value={filterOS}
+                    onChange={e => { setFilterOS(e.target.value); setCurrentPage(1); }}
+                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
+                  />
+                </th>
+              );
+            case 'osReprocesso':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <input
+                    type="text"
+                    placeholder="Reproc..."
+                    value={filterReprocesso}
+                    onChange={e => { setFilterReprocesso(e.target.value); setCurrentPage(1); }}
+                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
+                  />
+                </th>
+              );
+            case 'rg':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <input
+                    type="text"
+                    placeholder="RG..."
+                    value={filterRG}
+                    onChange={e => { setFilterRG(e.target.value); setCurrentPage(1); }}
+                    className="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
+                  />
+                </th>
+              );
+            case 'marca':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <select
+                    value={filterMarca}
+                    onChange={e => { setFilterMarca(e.target.value); setCurrentPage(1); }}
+                    className="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">Todas</option>
+                    {uniqueValues.marcas.map(m => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                </th>
+              );
+            case 'modelo':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <input
+                    type="text"
+                    placeholder="Modelo..."
+                    value={filterModelo}
+                    onChange={e => { setFilterModelo(e.target.value); setCurrentPage(1); }}
+                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
+                  />
+                </th>
+              );
+            case 'parecerTecnico':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <select
+                    value={filterParecer}
+                    onChange={e => { setFilterParecer(e.target.value); setCurrentPage(1); }}
+                    className="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">Todos</option>
+                    {uniqueValues.pareceres.map(p => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </th>
+              );
+            case 'statusChecklist':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <select
+                    value={filterChecklist}
+                    onChange={e => { setFilterChecklist(e.target.value); setCurrentPage(1); }}
+                    className="w-20 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">Todos</option>
+                    {uniqueValues.checklists.map(sc => <option key={sc} value={sc}>{sc}</option>)}
+                  </select>
+                </th>
+              );
+            case 'statusOS':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <select
+                    value={filterStatusOS}
+                    onChange={e => { setFilterStatusOS(e.target.value); setCurrentPage(1); }}
+                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">Todos</option>
+                    {uniqueValues.statusList.map(s => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </th>
+              );
+            case 'situacaoAtual':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <select
+                    value={filterSituacao}
+                    onChange={e => { setFilterSituacao(e.target.value); setCurrentPage(1); }}
+                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">Todas</option>
+                    {uniqueValues.situacoes.map(sit => <option key={sit} value={sit}>{sit}</option>)}
+                  </select>
+                </th>
+              );
+            case 'tecnicoResponsavel':
+              return (
+                <th key={col.key} className="p-1.5">
+                  <select
+                    value={filterTecnico}
+                    onChange={e => { setFilterTecnico(e.target.value); setCurrentPage(1); }}
+                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">Todos</option>
+                    {uniqueValues.tecnicos.map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </th>
+              );
+            default:
+              return <th key={col.key} className="p-1.5"></th>;
+          }
+        };
+
+        const renderBodyCell = (
+          order: ServiceOrder,
+          col: OficinaColumnConfig,
+          rowStyle: ReturnType<typeof getRowSituationStyle>,
+          rgCount: number
+        ) => {
+          switch (col.key) {
+            case 'dataAvaliacao':
+              return (
+                <td key={col.key} className="py-2 px-2 text-slate-600 whitespace-nowrap">
+                  {renderInlineInput(order, 'dataAvaliacao', <span>{order.dataAvaliacao || '-'}</span>, 'w-16')}
+                </td>
+              );
+            case 'dataFinalizacao':
+              return (
+                <td key={col.key} className="py-2 px-2 font-bold text-emerald-800 whitespace-nowrap">
+                  {renderInlineInput(
+                    order,
+                    'dataFinalizacao',
+                    <span>{order.dataFinalizacao || order.dataAvaliacao || '-'}</span>,
+                    'w-20'
+                  )}
+                </td>
+              );
+            case 'cdd':
+              return (
+                <td key={col.key} className="py-2 px-2 whitespace-nowrap">
+                  {renderInlineSelect(
+                    order,
+                    'cdd',
+                    config.cdds,
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/80 text-indigo-800 border border-indigo-200">
+                      {order.cdd || '-'}
+                    </span>
+                  )}
+                </td>
+              );
+            case 'osOrcamento':
+              return (
+                <td key={col.key} className="py-2 px-2 font-mono font-bold text-amber-800 whitespace-nowrap">
+                  {renderInlineInput(order, 'osOrcamento', <span>{order.osOrcamento || '-'}</span>, 'w-24')}
+                </td>
+              );
+            case 'osReprocesso':
+              return (
+                <td key={col.key} className="py-2 px-2 font-mono font-bold text-indigo-700 whitespace-nowrap">
+                  {renderInlineInput(order, 'osReprocesso', <span>{order.osReprocesso || '-'}</span>, 'w-24')}
+                </td>
+              );
+            case 'rg':
+              return (
+                <td key={col.key} className="py-2 px-2 font-mono text-slate-700 whitespace-nowrap">
+                  <div className="flex items-center space-x-1">
+                    {renderInlineInput(order, 'rg', <span>{order.rg || '-'}</span>, 'w-28')}
+                    {features.rgHistory && onOpenRgHistory && order.rg && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenRgHistory(order.rg, order.id)}
+                        title={`Ver prontuário deste RG (${rgCount} registro(s))`}
+                        className={`px-1 py-0.5 rounded text-[10px] font-sans font-extrabold inline-flex items-center space-x-0.5 transition ${
+                          rgCount > 1
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-500 hover:text-white'
+                            : 'text-slate-400 hover:text-indigo-700 hover:bg-indigo-50'
+                        }`}
+                      >
+                        <History className="w-3 h-3" />
+                        {rgCount > 1 && <span>{rgCount}</span>}
+                      </button>
+                    )}
+                  </div>
+                </td>
+              );
+            case 'marca':
+              return (
+                <td key={col.key} className="py-2 px-2 font-bold text-slate-900 max-w-[130px]">
+                  {renderInlineSelect(
+                    order,
+                    'marca',
+                    config.marcas,
+                    <span className="block truncate" title={order.marca}>
+                      {order.marca || '-'}
+                    </span>
+                  )}
+                </td>
+              );
+            case 'modelo':
+              return (
+                <td key={col.key} className="py-2 px-2 text-slate-700 max-w-[120px]">
+                  {renderInlineInput(
+                    order,
+                    'modelo',
+                    <span className="block truncate" title={order.modelo}>
+                      {order.modelo || '-'}
+                    </span>,
+                    'w-24'
+                  )}
+                </td>
+              );
+            case 'parecerTecnico':
+              return (
+                <td key={col.key} className="py-2 px-2 whitespace-nowrap">
+                  {renderInlineSelect(
+                    order,
+                    'parecerTecnico',
+                    config.pareceres,
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/80 text-slate-800 border border-slate-200">
+                      {order.parecerTecnico || '-'}
+                    </span>
+                  )}
+                </td>
+              );
+            case 'statusChecklist':
+              return (
+                <td key={col.key} className="py-2 px-2 whitespace-nowrap text-[11px] font-semibold text-slate-700">
+                  {renderInlineSelect(
+                    order,
+                    'statusChecklist',
+                    config.statusChecklistList,
+                    <span>{order.statusChecklist || '-'}</span>
+                  )}
+                </td>
+              );
+            case 'statusOS':
+              return (
+                <td key={col.key} className="py-2 px-2 whitespace-nowrap">
+                  {renderInlineSelect(
+                    order,
+                    'statusOS',
+                    config.statusList,
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/85 text-emerald-900 border border-emerald-300">
+                      {order.statusOS || '-'}
+                    </span>
+                  )}
+                </td>
+              );
+            case 'situacaoAtual':
+              return (
+                <td key={col.key} className="py-2 px-2 whitespace-nowrap">
+                  {renderInlineSelect(
+                    order,
+                    'situacaoAtual',
+                    config.situacoes,
+                    <span
+                      style={rowStyle.badgeStyle}
+                      className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold"
+                    >
+                      {order.situacaoAtual || 'CONCLUIDO'}
+                    </span>
+                  )}
+                </td>
+              );
+            case 'tecnicoResponsavel':
+              return (
+                <td key={col.key} className="py-2 px-2 whitespace-nowrap text-[11px] font-bold text-indigo-800">
+                  {renderInlineSelect(
+                    order,
+                    'tecnicoResponsavel',
+                    config.technicians || DEFAULT_TECHNICIANS,
+                    <span>{order.tecnicoResponsavel || '-'}</span>
+                  )}
+                </td>
+              );
+            case 'resumoPecas':
+              return (
+                <td key={col.key} className="py-2 px-2 text-slate-600 max-w-[180px]">
+                  {renderInlineInput(
+                    order,
+                    'resumoPecas',
+                    <span className="block truncate" title={order.resumoPecas}>
+                      {order.resumoPecas || '-'}
+                    </span>,
+                    'w-40'
+                  )}
+                </td>
+              );
+            case 'observacoes':
+              return (
+                <td key={col.key} className="py-2 px-2 text-slate-600 max-w-[180px]">
+                  {renderInlineInput(
+                    order,
+                    'observacoes',
+                    <span className="block truncate" title={order.observacoes}>
+                      {order.observacoes || '-'}
+                    </span>,
+                    'w-40'
+                  )}
+                </td>
+              );
+            case 'temperaturaFinal':
+              return (
+                <td key={col.key} className="py-2 px-2 text-slate-700 font-mono whitespace-nowrap">
+                  {renderInlineInput(
+                    order,
+                    'temperaturaFinal',
+                    <span>{order.temperaturaFinal || '-'}</span>,
+                    'w-16'
+                  )}
+                </td>
+              );
+            default:
+              return <td key={col.key} className="py-2 px-2">-</td>;
+          }
+        };
+
+        return (
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse" style={{ zoom: tableZoom / 100 } as React.CSSProperties}>
@@ -944,227 +1395,22 @@ export const CompletedTableView: React.FC<CompletedTableViewProps> = ({
                     className="accent-blue-600 w-4 h-4 cursor-pointer"
                   />
                 </th>
-                <th onClick={() => handleSort('dataAvaliacao')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>Dt. Aval.</span>
-                    <SortIcon field="dataAvaliacao" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('dataFinalizacao')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>Dt. Finaliz.</span>
-                    <SortIcon field="dataFinalizacao" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('cdd')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>CDD</span>
-                    <SortIcon field="cdd" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('osOrcamento')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>OS Orçamento</span>
-                    <SortIcon field="osOrcamento" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('osReprocesso')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300 whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>OS Reprocesso</span>
-                    <SortIcon field="osReprocesso" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('rg')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>RG</span>
-                    <SortIcon field="rg" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('marca')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>Logo</span>
-                    <SortIcon field="marca" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('modelo')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>Modelo</span>
-                    <SortIcon field="modelo" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('parecerTecnico')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>Parecer</span>
-                    <SortIcon field="parecerTecnico" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('statusChecklist')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>Checklist</span>
-                    <SortIcon field="statusChecklist" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('statusOS')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>Status OS</span>
-                    <SortIcon field="statusOS" />
-                  </div>
-                </th>
-                <th onClick={() => handleSort('situacaoAtual')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                  <div className="flex items-center space-x-1">
-                    <span>Situação</span>
-                    <SortIcon field="situacaoAtual" />
-                  </div>
-                </th>
-                {features.technicianAndTimeline && (
-                  <th onClick={() => handleSort('tecnicoResponsavel')} className="py-2.5 px-2 cursor-pointer hover:text-slate-900 dark:hover:text-white select-none whitespace-nowrap">
-                    <div className="flex items-center space-x-1">
-                      <span>Técnico</span>
-                      <SortIcon field="tecnicoResponsavel" />
-                    </div>
-                  </th>
-                )}
-                <th className="py-2.5 px-2 whitespace-nowrap">Resumo Peças</th>
+                {tableCols.map(renderHeaderCol)}
                 <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Ações</th>
               </tr>
 
               {/* Filter Row */}
               <tr className="bg-slate-100/80 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs">
                 <th className="p-1.5"></th>
-                <th className="p-1.5">
-                  <input
-                    type="text"
-                    placeholder="Aval..."
-                    value={filterDataAval}
-                    onChange={e => { setFilterDataAval(e.target.value); setCurrentPage(1); }}
-                    className="w-16 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
-                  />
-                </th>
-                <th className="p-1.5">
-                  <input
-                    type="text"
-                    placeholder="Fim..."
-                    value={filterDataFinal}
-                    onChange={e => { setFilterDataFinal(e.target.value); setCurrentPage(1); }}
-                    className="w-20 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
-                  />
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={filterCDD}
-                    onChange={e => { setFilterCDD(e.target.value); setCurrentPage(1); }}
-                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    <option value="">Todos</option>
-                    {uniqueValues.cdds.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </th>
-                <th className="p-1.5">
-                  <input
-                    type="text"
-                    placeholder="Orç..."
-                    value={filterOS}
-                    onChange={e => { setFilterOS(e.target.value); setCurrentPage(1); }}
-                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
-                  />
-                </th>
-                <th className="p-1.5">
-                  <input
-                    type="text"
-                    placeholder="Reproc..."
-                    value={filterReprocesso}
-                    onChange={e => { setFilterReprocesso(e.target.value); setCurrentPage(1); }}
-                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
-                  />
-                </th>
-                <th className="p-1.5">
-                  <input
-                    type="text"
-                    placeholder="RG..."
-                    value={filterRG}
-                    onChange={e => { setFilterRG(e.target.value); setCurrentPage(1); }}
-                    className="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
-                  />
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={filterMarca}
-                    onChange={e => { setFilterMarca(e.target.value); setCurrentPage(1); }}
-                    className="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    <option value="">Todas</option>
-                    {uniqueValues.marcas.map(m => <option key={m} value={m}>{m}</option>)}
-                  </select>
-                </th>
-                <th className="p-1.5">
-                  <input
-                    type="text"
-                    placeholder="Modelo..."
-                    value={filterModelo}
-                    onChange={e => { setFilterModelo(e.target.value); setCurrentPage(1); }}
-                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
-                  />
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={filterParecer}
-                    onChange={e => { setFilterParecer(e.target.value); setCurrentPage(1); }}
-                    className="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    <option value="">Todos</option>
-                    {uniqueValues.pareceres.map(p => <option key={p} value={p}>{p}</option>)}
-                  </select>
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={filterChecklist}
-                    onChange={e => { setFilterChecklist(e.target.value); setCurrentPage(1); }}
-                    className="w-20 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    <option value="">Todos</option>
-                    {uniqueValues.checklists.map(sc => <option key={sc} value={sc}>{sc}</option>)}
-                  </select>
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={filterStatusOS}
-                    onChange={e => { setFilterStatusOS(e.target.value); setCurrentPage(1); }}
-                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    <option value="">Todos</option>
-                    {uniqueValues.statusList.map(s => <option key={s} value={s}>{s}</option>)}
-                  </select>
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={filterSituacao}
-                    onChange={e => { setFilterSituacao(e.target.value); setCurrentPage(1); }}
-                    className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    <option value="">Todas</option>
-                    {uniqueValues.situacoes.map(sit => <option key={sit} value={sit}>{sit}</option>)}
-                  </select>
-                </th>
-                {features.technicianAndTimeline && (
-                  <th className="p-1.5">
-                    <select
-                      value={filterTecnico}
-                      onChange={e => { setFilterTecnico(e.target.value); setCurrentPage(1); }}
-                      className="w-24 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-                    >
-                      <option value="">Todos</option>
-                      {uniqueValues.tecnicos.map(t => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                  </th>
-                )}
-                <th className="p-1.5" colSpan={2}></th>
+                {tableCols.map(renderFilterCol)}
+                <th className="p-1.5"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/70 text-xs font-medium text-slate-700">
               {currentOrders.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={features.technicianAndTimeline ? 16 : 15}
+                    colSpan={tableCols.length + 2}
                     className="text-center py-12 text-slate-400 font-medium text-sm"
                   >
                     Nenhuma ordem concluída encontrada.
@@ -1200,134 +1446,7 @@ export const CompletedTableView: React.FC<CompletedTableViewProps> = ({
                           className="accent-emerald-600 w-4 h-4 cursor-pointer"
                         />
                       </td>
-                      <td className="py-2 px-2 text-slate-600 whitespace-nowrap">
-                        {renderInlineInput(order, 'dataAvaliacao', <span>{order.dataAvaliacao || '-'}</span>, 'w-16')}
-                      </td>
-                      <td className="py-2 px-2 font-bold text-emerald-800 whitespace-nowrap">
-                        {renderInlineInput(
-                          order,
-                          'dataFinalizacao',
-                          <span>{order.dataFinalizacao || order.dataAvaliacao || '-'}</span>,
-                          'w-20'
-                        )}
-                      </td>
-                      <td className="py-2 px-2 whitespace-nowrap">
-                        {renderInlineSelect(
-                          order,
-                          'cdd',
-                          config.cdds,
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/80 text-indigo-800 border border-indigo-200">
-                            {order.cdd || '-'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 px-2 font-mono font-bold text-amber-800 whitespace-nowrap">
-                        {renderInlineInput(order, 'osOrcamento', <span>{order.osOrcamento || '-'}</span>, 'w-24')}
-                      </td>
-                      <td className="py-2 px-2 font-mono font-bold text-indigo-700 whitespace-nowrap">
-                        {renderInlineInput(order, 'osReprocesso', <span>{order.osReprocesso || '-'}</span>, 'w-24')}
-                      </td>
-                      <td className="py-2 px-2 font-mono text-slate-700 whitespace-nowrap">
-                        <div className="flex items-center space-x-1">
-                          {renderInlineInput(order, 'rg', <span>{order.rg || '-'}</span>, 'w-28')}
-                          {features.rgHistory && onOpenRgHistory && order.rg && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenRgHistory(order.rg, order.id)}
-                              title={`Ver prontuário deste RG (${rgCount} registro(s))`}
-                              className={`px-1 py-0.5 rounded text-[10px] font-sans font-extrabold inline-flex items-center space-x-0.5 transition ${
-                                rgCount > 1
-                                  ? 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-500 hover:text-white'
-                                  : 'text-slate-400 hover:text-indigo-700 hover:bg-indigo-50'
-                              }`}
-                            >
-                              <History className="w-3 h-3" />
-                              {rgCount > 1 && <span>{rgCount}</span>}
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-2 px-2 font-bold text-slate-900 max-w-[130px]">
-                        {renderInlineSelect(
-                          order,
-                          'marca',
-                          config.marcas,
-                          <span className="block truncate" title={order.marca}>
-                            {order.marca || '-'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 px-2 text-slate-700 max-w-[120px]">
-                        {renderInlineInput(
-                          order,
-                          'modelo',
-                          <span className="block truncate" title={order.modelo}>
-                            {order.modelo || '-'}
-                          </span>,
-                          'w-24'
-                        )}
-                      </td>
-                      <td className="py-2 px-2 whitespace-nowrap">
-                        {renderInlineSelect(
-                          order,
-                          'parecerTecnico',
-                          config.pareceres,
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/80 text-slate-800 border border-slate-200">
-                            {order.parecerTecnico || '-'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 px-2 whitespace-nowrap text-[11px] font-semibold text-slate-700">
-                        {renderInlineSelect(
-                          order,
-                          'statusChecklist',
-                          config.statusChecklistList,
-                          <span>{order.statusChecklist || '-'}</span>
-                        )}
-                      </td>
-                      <td className="py-2 px-2 whitespace-nowrap">
-                        {renderInlineSelect(
-                          order,
-                          'statusOS',
-                          config.statusList,
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/85 text-emerald-900 border border-emerald-300">
-                            {order.statusOS || '-'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 px-2 whitespace-nowrap">
-                        {renderInlineSelect(
-                          order,
-                          'situacaoAtual',
-                          config.situacoes,
-                          <span
-                            style={rowStyle.badgeStyle}
-                            className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold"
-                          >
-                            {order.situacaoAtual || 'CONCLUIDO'}
-                          </span>
-                        )}
-                      </td>
-                      {features.technicianAndTimeline && (
-                        <td className="py-2 px-2 whitespace-nowrap text-[11px] font-bold text-indigo-800">
-                          {renderInlineSelect(
-                            order,
-                            'tecnicoResponsavel',
-                            config.technicians || DEFAULT_TECHNICIANS,
-                            <span>{order.tecnicoResponsavel || '-'}</span>
-                          )}
-                        </td>
-                      )}
-                      <td className="py-2 px-2 text-slate-600 max-w-[180px]">
-                        {renderInlineInput(
-                          order,
-                          'resumoPecas',
-                          <span className="block truncate" title={order.resumoPecas}>
-                            {order.resumoPecas || '-'}
-                          </span>,
-                          'w-40'
-                        )}
-                      </td>
+                      {tableCols.map((col) => renderBodyCell(order, col, rowStyle, rgCount))}
                       <td className="py-2 px-2.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center space-x-1">
                           {features.whatsappQuickShare && onOpenWhatsApp && (
@@ -1484,6 +1603,8 @@ export const CompletedTableView: React.FC<CompletedTableViewProps> = ({
           </div>
         </div>
       </div>
+        );
+      })()}
     </div>
   );
 };

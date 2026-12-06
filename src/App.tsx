@@ -40,6 +40,7 @@ import type {
   CatalogItem,
   CompanySettings,
   OperationalAlerts,
+  StockColumnsAdminConfig,
   ThemeSettings,
 } from './types';
 
@@ -81,6 +82,7 @@ export default function App() {
 
   const [company, setCompany] = useState<CompanySettings>(DEFAULT_COMPANY);
   const [theme, setTheme] = useState<ThemeSettings>(DEFAULT_THEME);
+  const [stockColumnsConfig, setStockColumnsConfig] = useState<StockColumnsAdminConfig>({});
   const [catalogs, setCatalogs] = useState<CatalogItem[]>([]);
   const [syncTrigger, setSyncTrigger] = useState(0);
 
@@ -129,19 +131,62 @@ export default function App() {
     }
   }, []);
 
-  const loadAuthenticatedContext = useCallback(async () => {
+  const loadAuthenticatedContext = useCallback(async (overrideUserId?: number, overrideRole?: string) => {
     try {
-      const [catRes, setRes] = await Promise.all([
+      const [catRes, setRes, userThemeRes] = await Promise.all([
         apiFetch<{ catalogs: CatalogItem[] }>('/api/catalogs'),
-        apiFetch<{ settings: { company?: CompanySettings; theme?: ThemeSettings } }>('/api/settings'),
+        apiFetch<{
+          settings: {
+            company?: CompanySettings;
+            theme?: ThemeSettings;
+            stock_columns_config?: StockColumnsAdminConfig;
+          };
+        }>('/api/settings'),
+        apiFetch<{ theme: Partial<ThemeSettings> | null }>('/api/preferences/theme').catch(() => ({
+          theme: null,
+        })),
       ]);
       setCatalogs(catRes.catalogs);
       if (setRes.settings.company) setCompany({ ...DEFAULT_COMPANY, ...setRes.settings.company });
-      if (setRes.settings.theme) setTheme({ ...DEFAULT_THEME, ...setRes.settings.theme });
+      setStockColumnsConfig(setRes.settings.stock_columns_config || {});
+
+      const baseTheme: ThemeSettings = setRes.settings.theme
+        ? { ...DEFAULT_THEME, ...setRes.settings.theme }
+        : DEFAULT_THEME;
+
+      const uid = overrideUserId ?? user?.id;
+      const role = overrideRole ?? user?.role;
+      let localOverride: Partial<ThemeSettings> | null = null;
+      if (uid) {
+        try {
+          const saved =
+            localStorage.getItem(`tec_user_theme_v1_${uid}`) ||
+            (role === 'TECNICO' ? localStorage.getItem('tec_tecnico_theme_v1') : null);
+          if (saved) localOverride = JSON.parse(saved);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (userThemeRes?.theme && Object.keys(userThemeRes.theme).length > 0) {
+        const merged = { ...baseTheme, ...userThemeRes.theme };
+        setTheme(merged);
+        if (uid) {
+          try {
+            localStorage.setItem(`tec_user_theme_v1_${uid}`, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+        }
+      } else if (localOverride) {
+        setTheme({ ...baseTheme, ...localOverride });
+      } else {
+        setTheme(baseTheme);
+      }
     } catch {
       // ignore
     }
-  }, []);
+  }, [user?.id, user?.role]);
 
   useEffect(() => {
     loadBootstrap();
@@ -156,7 +201,7 @@ export default function App() {
         if (res.user.role === 'TECNICO') {
           setActiveTab('oficina');
         }
-        return loadAuthenticatedContext();
+        return loadAuthenticatedContext(res.user.id, res.user.role);
       })
       .catch(() => {
         setAuthToken(null);
@@ -209,18 +254,34 @@ export default function App() {
     }
     setAuthToken(null);
     setUser(null);
+    loadBootstrap();
   };
+
+  const persistPersonalTheme = useCallback(
+    async (next: ThemeSettings, targetUserId?: number) => {
+      setTheme(next);
+      const uid = targetUserId ?? user?.id;
+      if (uid) {
+        try {
+          localStorage.setItem(`tec_user_theme_v1_${uid}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+      }
+      if (user || targetUserId) {
+        try {
+          await apiFetch('/api/preferences/theme', { method: 'PUT', body: JSON.stringify(next) });
+        } catch {
+          // ignore offline
+        }
+      }
+    },
+    [user]
+  );
 
   const toggleQuickDarkMode = async () => {
     const next: ThemeSettings = { ...theme, mode: theme.mode === 'dark' ? 'light' : 'dark' };
-    setTheme(next);
-    if (user && (user.role === 'ADMINISTRADOR' || user.permissions.includes('manage_settings'))) {
-      try {
-        await apiFetch('/api/settings/theme', { method: 'PUT', body: JSON.stringify(next) });
-      } catch {
-        // ignore if non-admin
-      }
-    }
+    await persistPersonalTheme(next);
   };
 
   if (!authChecked) {
@@ -237,13 +298,17 @@ export default function App() {
         company={company}
         onSuccess={(u) => {
           setUser(u);
-          loadAuthenticatedContext();
+          if (u.role === 'TECNICO') {
+            setActiveTab('oficina');
+          }
+          loadAuthenticatedContext(u.id, u.role);
         }}
       />
     );
   }
 
   const isAdmin = user.role === 'ADMINISTRADOR';
+  const isTecnico = user.role === 'TECNICO';
   const hasPerm = (p: AuthUser['permissions'][number]) => isAdmin || user.permissions.includes(p);
 
   const allNavItems: Array<{
@@ -252,29 +317,35 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
   }> = [
-    { id: 'estoque', label: 'Painel de Estoque', icon: LayoutDashboard, visible: true },
+    { id: 'estoque', label: 'Painel de Estoque', icon: LayoutDashboard, visible: !isTecnico },
     { id: 'oficina', label: 'Oficina (OS)', icon: Wrench, visible: hasPerm('view_oficina') },
     {
       id: 'importar',
       label: 'Importar Log Smart',
       icon: FileSpreadsheet,
-      visible: hasPerm('import_logsmart') || hasPerm('approve_import'),
+      visible: !isTecnico && (hasPerm('import_logsmart') || hasPerm('approve_import')),
     },
-    { id: 'scanner', label: 'Scanner / OCR', icon: ScanBarcode, visible: true },
-    { id: 'inventario', label: 'Inventário', icon: ClipboardCheck, visible: true },
-    { id: 'sucatas', label: 'Sucatas & Fiscal', icon: Recycle, visible: true },
-    { id: 'saidas', label: 'Histórico de Saídas', icon: History, visible: true },
+    { id: 'scanner', label: 'Scanner / OCR', icon: ScanBarcode, visible: !isTecnico },
+    { id: 'inventario', label: 'Inventário', icon: ClipboardCheck, visible: !isTecnico },
+    { id: 'sucatas', label: 'Sucatas & Fiscal', icon: Recycle, visible: !isTecnico },
+    { id: 'saidas', label: 'Histórico de Saídas', icon: History, visible: !isTecnico },
     {
       id: 'relatorios',
       label: 'Relatórios & PDF',
       icon: FileText,
-      visible: hasPerm('export_reports') || hasPerm('print_reports'),
+      visible: !isTecnico && (hasPerm('export_reports') || hasPerm('print_reports')),
     },
-    { id: 'configuracoes', label: 'Configurações & Backup', icon: Settings, visible: true },
+    {
+      id: 'configuracoes',
+      label: isTecnico ? 'Cores do Painel' : 'Configurações & Backup',
+      icon: Settings,
+      visible: true,
+    },
   ];
 
   const navItems = allNavItems.filter((n) => n.visible);
-  const activeNavObj = navItems.find((n) => n.id === activeTab) || navItems[0];
+  const safeActiveTab = navItems.some((n) => n.id === activeTab) ? activeTab : navItems[0]?.id || 'oficina';
+  const activeNavObj = navItems.find((n) => n.id === safeActiveTab) || navItems[0];
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row text-slate-900 dark:text-slate-100">
@@ -374,44 +445,48 @@ export default function App() {
             </h1>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setGlobalSearchOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-              title="Busca Global (Ctrl+K)"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Busca Global</span>
-              <kbd className="hidden lg:inline px-1.5 py-0.5 text-[10px] rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono">
-                Ctrl+K
-              </kbd>
-            </button>
+            {!isTecnico && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setGlobalSearchOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
+                  title="Busca Global (Ctrl+K)"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Busca Global</span>
+                  <kbd className="hidden lg:inline px-1.5 py-0.5 text-[10px] rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono">
+                    Ctrl+K
+                  </kbd>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                loadAlerts();
-                setAlertsDrawerOpen(true);
-              }}
-              className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
-              title="Alertas Operacionais"
-            >
-              <Bell className="w-4 h-4" />
-              {(alerts?.totalAlerts ?? 0) > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {alerts!.totalAlerts > 99 ? '99+' : alerts!.totalAlerts}
-                </span>
-              )}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    loadAlerts();
+                    setAlertsDrawerOpen(true);
+                  }}
+                  className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                  title="Alertas Operacionais"
+                >
+                  <Bell className="w-4 h-4" />
+                  {(alerts?.totalAlerts ?? 0) > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                      {alerts!.totalAlerts > 99 ? '99+' : alerts!.totalAlerts}
+                    </span>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setAuditModalOpen(true)}
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
-              title="Histórico de Alterações & Auditoria"
-            >
-              <FileClock className="w-4 h-4" />
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setAuditModalOpen(true)}
+                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                  title="Histórico de Alterações & Auditoria"
+                >
+                  <FileClock className="w-4 h-4" />
+                </button>
+              </>
+            )}
 
             <div className="flex items-center gap-2 md:hidden">
               <span className="text-[11px] font-mono text-slate-500 hidden sm:inline">{user.username}</span>
@@ -433,6 +508,8 @@ export default function App() {
               company={company}
               catalogs={catalogs}
               syncTrigger={syncTrigger}
+              stockColumnsConfig={stockColumnsConfig}
+              onRefreshSettings={() => loadAuthenticatedContext(user.id, user.role)}
               onOpenEquipment={(rg) => {
                 setOpenRgTab('dados');
                 setOpenRg(rg);
@@ -515,17 +592,21 @@ export default function App() {
               company={company}
               catalogs={catalogs}
               preselectedRgs={preselectedExportRgs}
+              stockColumnsConfig={stockColumnsConfig}
             />
           )}
 
-          {activeTab === 'configuracoes' && (
+          {safeActiveTab === 'configuracoes' && (
             <SettingsBackupView
               user={user}
               company={company}
               theme={theme}
               catalogs={catalogs}
+              onApplyLocalTheme={(nextTheme) => {
+                void persistPersonalTheme(nextTheme);
+              }}
               onRefreshAll={() => {
-                loadAuthenticatedContext();
+                loadAuthenticatedContext(user.id, user.role);
                 setSyncTrigger((n) => n + 1);
               }}
             />
@@ -534,15 +615,21 @@ export default function App() {
       </div>
 
       {/* Mobile Bottom Navigation */}
-      <nav className="no-print md:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 h-16">
-        {[
-          { id: 'estoque' as NavTab, label: 'Estoque', icon: LayoutDashboard },
-          { id: 'scanner' as NavTab, label: 'Scanner', icon: ScanBarcode },
-          { id: 'inventario' as NavTab, label: 'Inventário', icon: ClipboardCheck },
-          { id: 'importar' as NavTab, label: 'Planilha', icon: FileSpreadsheet },
-        ].map((item) => {
+      <nav className={`no-print md:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid ${isTecnico ? 'grid-cols-3' : 'grid-cols-5'} h-16`}>
+        {(isTecnico
+          ? [
+              { id: 'oficina' as NavTab, label: 'Oficina', icon: Wrench },
+              { id: 'configuracoes' as NavTab, label: 'Cores', icon: Settings },
+            ]
+          : [
+              { id: 'estoque' as NavTab, label: 'Estoque', icon: LayoutDashboard },
+              { id: 'scanner' as NavTab, label: 'Scanner', icon: ScanBarcode },
+              { id: 'inventario' as NavTab, label: 'Inventário', icon: ClipboardCheck },
+              { id: 'importar' as NavTab, label: 'Planilha', icon: FileSpreadsheet },
+            ]
+        ).map((item) => {
           const Icon = item.icon;
-          const active = activeTab === item.id;
+          const active = safeActiveTab === item.id;
           return (
             <button
               key={item.id}
@@ -560,18 +647,29 @@ export default function App() {
             </button>
           );
         })}
-        <button
-          type="button"
-          onClick={() => setMobileMoreOpen((v) => !v)}
-          className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-500"
-        >
-          <Menu className="w-5 h-5" />
-          <span>Mais</span>
-        </button>
+        {isTecnico ? (
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-rose-600"
+          >
+            <LogOut className="w-5 h-5" />
+            <span>Sair</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setMobileMoreOpen((v) => !v)}
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-500"
+          >
+            <Menu className="w-5 h-5" />
+            <span>Mais</span>
+          </button>
+        )}
       </nav>
 
       {/* Mobile More Drawer */}
-      {mobileMoreOpen && (
+      {mobileMoreOpen && !isTecnico && (
         <div className="md:hidden fixed inset-0 z-40 bg-slate-950/50 flex items-end">
           <div className="w-full bg-white dark:bg-slate-900 rounded-t-2xl p-4 space-y-2 border-t border-slate-200 dark:border-slate-800">
             <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">

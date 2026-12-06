@@ -277,6 +277,39 @@ def put_col_prefs(payload: Dict[str, Any], user: Dict[str, Any] = Depends(get_cu
     return data
 
 
+@app.get("/api/preferences/theme")
+def get_theme_pref(user: Dict[str, Any] = Depends(get_current_user)):
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT value_json FROM user_preferences WHERE user_id = ? AND pref_key = 'user_theme'",
+        (user["id"],),
+    ).fetchone()
+    conn.close()
+    if not row:
+        return {"theme": None}
+    try:
+        return {"theme": json.loads(row["value_json"])}
+    except Exception:
+        return {"theme": None}
+
+
+@app.put("/api/preferences/theme")
+def put_theme_pref(payload: Dict[str, Any], user: Dict[str, Any] = Depends(get_current_user)):
+    now = datetime.now(timezone.utc).isoformat()
+    data = payload if isinstance(payload, dict) else {}
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO user_preferences (user_id, pref_key, value_json, updated_at) VALUES (?, 'user_theme', ?, ?)
+        ON CONFLICT(user_id, pref_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+        """,
+        (user["id"], json.dumps(data), now),
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "theme": data}
+
+
 @app.get("/api/equipments")
 def list_equipments(
     q: str = "",
@@ -1302,27 +1335,66 @@ def list_inventories(_user: Dict[str, Any] = Depends(require_perm("view_stock"))
     return {"inventories": rows}
 
 
+def _parse_multi_filter(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        out: List[str] = []
+        seen = set()
+        for item in raw:
+            val = str(item or "").strip()
+            if val and val.upper() != "TODOS" and val not in seen:
+                seen.add(val)
+                out.append(val)
+        return out
+    s = str(raw or "").strip()
+    if not s or s.upper() == "TODOS":
+        return []
+    if s.startswith("["):
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, list):
+                return _parse_multi_filter(parsed)
+        except Exception:
+            pass
+    out = []
+    seen = set()
+    for part in s.split(","):
+        val = part.strip()
+        if val and val.upper() != "TODOS" and val not in seen:
+            seen.add(val)
+            out.append(val)
+    return out
+
+
+def _append_multi_in_clause(column: str, values: List[str], params: List[Any]) -> str:
+    if not values:
+        return ""
+    if len(values) == 1:
+        params.append(values[0])
+        return f" AND {column} = ?"
+    params.extend(values)
+    placeholders = ", ".join("?" for _ in values)
+    return f" AND {column} IN ({placeholders})"
+
+
 @app.post("/api/inventories", status_code=201)
 async def create_inventory(payload: Dict[str, Any], user: Dict[str, Any] = Depends(require_perm("run_inventory"))):
-    cdd = str(payload.get("cdd_filter") or "TODOS").strip()
-    brand = str(payload.get("brand_filter") or "TODOS").strip()
-    status = str(payload.get("status_filter") or "TODOS").strip()
-    cond = str(payload.get("condition_filter") or "TODOS").strip()
+    cdd_vals = _parse_multi_filter(payload.get("cdd_filter"))
+    brand_vals = _parse_multi_filter(payload.get("brand_filter"))
+    status_vals = _parse_multi_filter(payload.get("status_filter"))
+    cond_vals = _parse_multi_filter(payload.get("condition_filter"))
+
+    cdd = ", ".join(cdd_vals) if cdd_vals else "TODOS"
+    brand = ", ".join(brand_vals) if brand_vals else "TODOS"
+    status = ", ".join(status_vals) if status_vals else "TODOS"
+    cond = ", ".join(cond_vals) if cond_vals else "TODOS"
+
     conn = get_connection()
     count_sql = "SELECT COUNT(*) FROM equipments WHERE is_active = 1"
-    params = []
-    if cdd != "TODOS":
-        count_sql += " AND cdd = ?"
-        params.append(cdd)
-    if brand != "TODOS":
-        count_sql += " AND logomarca = ?"
-        params.append(brand)
-    if status != "TODOS":
-        count_sql += " AND status = ?"
-        params.append(status)
-    if cond != "TODOS":
-        count_sql += " AND condicao = ?"
-        params.append(cond)
+    params: List[Any] = []
+    count_sql += _append_multi_in_clause("cdd", cdd_vals, params)
+    count_sql += _append_multi_in_clause("logomarca", brand_vals, params)
+    count_sql += _append_multi_in_clause("status", status_vals, params)
+    count_sql += _append_multi_in_clause("condicao", cond_vals, params)
     expected = conn.execute(count_sql, tuple(params)).fetchone()[0]
     now = datetime.now(timezone.utc)
     code = f"INV-{now.strftime('%Y%m%d-%H%M%S')}"
@@ -1386,24 +1458,16 @@ def get_inventory(inv_id: int, _user: Dict[str, Any] = Depends(require_perm("vie
     if not inv:
         conn.close()
         raise HTTPException(status_code=404, detail="Inventário não encontrado.")
-    cdd = inv["cdd_filter"]
-    brand = inv["brand_filter"] if "brand_filter" in inv.keys() else "TODOS"
-    status = inv["status_filter"] if "status_filter" in inv.keys() else "TODOS"
-    cond = inv["condition_filter"] if "condition_filter" in inv.keys() else "TODOS"
+    cdd_vals = _parse_multi_filter(inv["cdd_filter"])
+    brand_vals = _parse_multi_filter(inv["brand_filter"] if "brand_filter" in inv.keys() else "TODOS")
+    status_vals = _parse_multi_filter(inv["status_filter"] if "status_filter" in inv.keys() else "TODOS")
+    cond_vals = _parse_multi_filter(inv["condition_filter"] if "condition_filter" in inv.keys() else "TODOS")
     eq_sql = "SELECT id, rg, cdd, logomarca, modelo, etiqueta, status, condicao FROM equipments WHERE is_active = 1"
-    params = []
-    if cdd and cdd != "TODOS":
-        eq_sql += " AND cdd = ?"
-        params.append(cdd)
-    if brand and brand != "TODOS":
-        eq_sql += " AND logomarca = ?"
-        params.append(brand)
-    if status and status != "TODOS":
-        eq_sql += " AND status = ?"
-        params.append(status)
-    if cond and cond != "TODOS":
-        eq_sql += " AND condicao = ?"
-        params.append(cond)
+    params: List[Any] = []
+    eq_sql += _append_multi_in_clause("cdd", cdd_vals, params)
+    eq_sql += _append_multi_in_clause("logomarca", brand_vals, params)
+    eq_sql += _append_multi_in_clause("status", status_vals, params)
+    eq_sql += _append_multi_in_clause("condicao", cond_vals, params)
     eq_sql += " ORDER BY cdd, rg"
     expected = [dict(r) for r in conn.execute(eq_sql, tuple(params)).fetchall()]
     scans = [dict(r) for r in conn.execute("SELECT * FROM inventory_scans WHERE inventory_id = ? ORDER BY scanned_at DESC, id DESC", (inv_id,)).fetchall()]
@@ -2021,26 +2085,38 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
     if ext == ".zip":
         if not raw.startswith(b"PK"):
             raise HTTPException(status_code=400, detail="Assinatura ZIP inválida.")
-        with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
-            names = zf.namelist()
-            if not names:
-                raise HTTPException(status_code=400, detail="Pacote ZIP vazio.")
-            for mname in ("manifest.json", "package.json"):
-                if mname in names:
-                    try:
-                        parsed = json.loads(zf.read(mname).decode("utf-8"))
-                        if parsed.get("version"):
-                            pkg_version = str(parsed["version"])
-                            break
-                    except Exception:
-                        pass
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+                names = zf.namelist()
+                if not names:
+                    raise HTTPException(status_code=400, detail="Pacote ZIP vazio.")
+                for mname in names:
+                    norm_m = mname.replace("\\", "/").lstrip("/")
+                    if norm_m.endswith(("manifest.json", "package.json")) and "/" not in norm_m.strip("/"):
+                        try:
+                            parsed = json.loads(zf.read(mname).decode("utf-8"))
+                            if parsed.get("version"):
+                                pkg_version = str(parsed["version"])
+                                break
+                        except Exception:
+                            pass
+        except HTTPException:
+            raise
+        except Exception as err:
+            raise HTTPException(status_code=400, detail=f"Arquivo ZIP inválido ou corrompido: {err}")
     else:
         if not raw.startswith(b"MZ"):
             raise HTTPException(status_code=400, detail="Executável Windows (.exe) inválido.")
 
     conn = get_connection()
-    snap = create_sync_snapshot_backup(conn, user["full_name"], f"Backup automático pré-atualização ({fname})")
-    backup_name = snap["filename"] if snap else ""
+    backup_name = ""
+    try:
+        snap = create_sync_snapshot_backup(conn, user["full_name"], f"Backup automático pré-atualização ({fname})")
+        backup_name = snap["filename"] if snap else ""
+    except Exception as b_err:
+        conn.close()
+        raise HTTPException(status_code=500, detail=f"Falha ao criar backup de segurança pré-atualização: {b_err}")
+
     paths = ensure_tec_directories()
     now = datetime.now(timezone.utc).isoformat()
     stamp = now.replace(":", "-").replace(".", "-")[:19]
@@ -2049,40 +2125,150 @@ async def apply_system_update(file: UploadFile = File(...), user: Dict[str, Any]
     staged_app.mkdir(parents=True, exist_ok=True)
     pkg_path = stage_dir / fname
     pkg_path.write_bytes(raw)
-    if ext == ".zip":
-        with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
-            for member in zf.infolist():
-                if member.is_dir():
-                    continue
+
+    setup_exe_path: Optional[Path] = None
+
+    def _extract_bundle_zip(zip_bytes: bytes) -> None:
+        nonlocal setup_exe_path, pkg_version
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            infolist = [m for m in zf.infolist() if not m.is_dir()]
+            names = [m.filename.replace("\\", "/").lstrip("/") for m in infolist]
+            # Se for o zip externo do GitHub Actions contendo ControleEstoqueTEC-Windows-x64.zip ou Setup.exe
+            nested_bundle = next((m for m in infolist if m.filename.lower().endswith("controleestoquetec-windows-x64.zip")), None)
+            nested_setup = next((m for m in infolist if "setup" in Path(m.filename).name.lower() and m.filename.lower().endswith(".exe")), None)
+            if nested_setup is not None:
+                setup_target = staged_app / Path(nested_setup.filename).name
+                setup_target.write_bytes(zf.read(nested_setup.filename))
+                setup_exe_path = setup_target
+                return
+            if nested_bundle is not None:
+                _extract_bundle_zip(zf.read(nested_bundle.filename))
+                return
+
+            first_segs = [n.split("/")[0] for n in names if "/" in n]
+            common_prefix = (first_segs[0] + "/") if first_segs and all(s == first_segs[0] for s in first_segs) else ""
+
+            for member in infolist:
                 clean_name = member.filename.replace("\\", "/").lstrip("/")
-                if clean_name.startswith("TEC/") or "tec_estoque.db" in clean_name:
+                if common_prefix and clean_name.startswith(common_prefix):
+                    clean_name = clean_name[len(common_prefix):]
+                if not clean_name or clean_name.startswith("TEC/") or "tec_estoque.db" in clean_name:
+                    continue
+                if clean_name == "manifest.json":
+                    try:
+                        parsed = json.loads(zf.read(member.filename).decode("utf-8"))
+                        if parsed.get("version"):
+                            pkg_version = str(parsed["version"])
+                    except Exception:
+                        pass
+                # Achata dist/ControleEstoqueTEC.exe ou release_bundle/ControleEstoqueTEC.exe direto na raiz do staged_app
+                if clean_name.lower().endswith("controleestoquetec.exe"):
+                    target_exe = staged_app / "ControleEstoqueTEC.exe"
+                    target_exe.write_bytes(zf.read(member.filename))
+                    continue
+                if clean_name.lower().endswith(".exe") and "setup" in Path(clean_name).name.lower():
+                    setup_target = staged_app / Path(clean_name).name
+                    setup_target.write_bytes(zf.read(member.filename))
+                    setup_exe_path = setup_target
                     continue
                 dest = resolve_safe_subpath(str(staged_app), clean_name)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(zf.read(member.filename))
-    else:
-        (staged_app / "ControleEstoqueTEC.exe").write_bytes(raw)
 
-    app_dir = str(get_app_base_dir())
-    swap_bat = stage_dir / "aplicar_atualizacao_e_reiniciar.bat"
-    swap_bat.write_text(
-        f'@echo off\r\ntitle ESTOQUE TEC - Atualizando\r\ntimeout /t 2 /nobreak >nul\r\ntaskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\ntimeout /t 1 /nobreak >nul\r\nxcopy /E /I /Y "{staged_app}\\*" "{app_dir}\\" >nul 2>&1\r\nstart "" "{app_dir}\\ControleEstoqueTEC.exe"\r\n',
-        encoding="utf-8",
-    )
-    conn.execute(
-        "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('current_version', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-        (json.dumps(pkg_version), now),
-    )
-    cur = conn.execute(
-        "INSERT INTO system_updates (version, package_name, package_type, status, backup_filename, notes, applied_by, applied_at) VALUES (?, ?, ?, 'APLICADA_AGUARDANDO_REINICIO', ?, ?, ?, ?)",
-        (pkg_version, fname, ext.lstrip(".").upper(), backup_name, f"Preparado em {stage_dir}. Dados preservados em {paths['root']}.", user["full_name"], now),
-    )
-    record_audit_log(conn, "SISTEMA", "ATUALIZACAO_SISTEMA", f'Atualização "{fname}" validada e preparada', user["full_name"], entity_id=cur.lastrowid, user_id=user["id"])
-    conn.commit()
-    uid = cur.lastrowid
-    conn.close()
-    await ws_manager.broadcast("system", "update", pkg_version, user["full_name"])
-    return {"ok": True, "updateId": uid, "version": pkg_version, "backupFilename": backup_name, "dataDirectoryPreserved": paths["root"], "stageDir": str(stage_dir), "swapScript": str(swap_bat)}
+    try:
+        if ext == ".zip":
+            _extract_bundle_zip(raw)
+        elif "setup" in fname.lower():
+            setup_exe_path = staged_app / fname
+            setup_exe_path.write_bytes(raw)
+        else:
+            (staged_app / "ControleEstoqueTEC.exe").write_bytes(raw)
+
+        app_dir = str(get_app_base_dir())
+        swap_bat = stage_dir / "aplicar_atualizacao_e_reiniciar.bat"
+        if setup_exe_path and setup_exe_path.exists():
+            bat_content = (
+                f'@echo off\r\n'
+                f'title ESTOQUE TEC - Atualizando Sistema\r\n'
+                f'timeout /t 2 /nobreak >nul\r\n'
+                f'taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\n'
+                f'timeout /t 2 /nobreak >nul\r\n'
+                f'"{setup_exe_path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n'
+                f'if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
+                f'  start "" "{app_dir}\\iniciar_servidor.bat"\r\n'
+                f') else if exist "{app_dir}\\ControleEstoqueTEC.exe" (\r\n'
+                f'  start "" "{app_dir}\\ControleEstoqueTEC.exe"\r\n'
+                f')\r\n'
+            )
+        else:
+            bat_content = (
+                f'@echo off\r\n'
+                f'title ESTOQUE TEC - Aplicando Atualizacao Segura\r\n'
+                f'timeout /t 2 /nobreak >nul\r\n'
+                f'taskkill /F /IM ControleEstoqueTEC.exe >nul 2>&1\r\n'
+                f'timeout /t 2 /nobreak >nul\r\n'
+                f'echo TEST > "{app_dir}\\.__write_test.tmp" 2>nul\r\n'
+                f'if exist "{app_dir}\\.__write_test.tmp" (\r\n'
+                f'  del "{app_dir}\\.__write_test.tmp" >nul 2>&1\r\n'
+                f'  xcopy /E /I /Y "{staged_app}\\*" "{app_dir}\\" >nul 2>&1\r\n'
+                f') else (\r\n'
+                f'  powershell -Command "Start-Process cmd -Verb RunAs -Wait -ArgumentList \'/c xcopy /E /I /Y \"\"{staged_app}\\*\"\" \"\"{app_dir}\\\\\"\"\'" >nul 2>&1\r\n'
+                f')\r\n'
+                f'if exist "{app_dir}\\iniciar_servidor.bat" (\r\n'
+                f'  start "" "{app_dir}\\iniciar_servidor.bat"\r\n'
+                f') else (\r\n'
+                f'  start "" "{app_dir}\\ControleEstoqueTEC.exe"\r\n'
+                f')\r\n'
+            )
+        swap_bat.write_text(bat_content, encoding="utf-8")
+
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('current_version', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            (json.dumps(pkg_version), now),
+        )
+        cur = conn.execute(
+            "INSERT INTO system_updates (version, package_name, package_type, status, backup_filename, notes, applied_by, applied_at) VALUES (?, ?, ?, 'APLICADA_REINICIANDO', ?, ?, ?, ?)",
+            (pkg_version, fname, ext.lstrip(".").upper(), backup_name, f"Preparado em {stage_dir}. Dados preservados em {paths['root']}.", user["full_name"], now),
+        )
+        record_audit_log(conn, "SISTEMA", "ATUALIZACAO_SISTEMA", f'Atualização "{fname}" validada e aplicada', user["full_name"], entity_id=cur.lastrowid, user_id=user["id"])
+        conn.commit()
+        uid = cur.lastrowid
+        conn.close()
+        await ws_manager.broadcast("system", "update", pkg_version, user["full_name"])
+
+        if os.name == "nt" and getattr(sys, "frozen", False):
+            import threading
+            def _run_swap() -> None:
+                try:
+                    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+                    subprocess.Popen(["cmd", "/c", str(swap_bat)], creationflags=flags, close_fds=True)
+                except Exception:
+                    pass
+            threading.Timer(1.5, _run_swap).start()
+
+        return {
+            "ok": True,
+            "updateId": uid,
+            "version": pkg_version,
+            "backupFilename": backup_name,
+            "dataDirectoryPreserved": paths["root"],
+            "stageDir": str(stage_dir),
+            "swapScript": str(swap_bat),
+            "message": "Backup de segurança criado e atualização iniciada automaticamente. Aguarde ~5 segundos e recarregue a página.",
+        }
+    except HTTPException:
+        raise
+    except Exception as err:
+        try:
+            conn.execute(
+                "INSERT INTO system_updates (version, package_name, package_type, status, backup_filename, notes, applied_by, applied_at) VALUES (?, ?, ?, 'FALHOU_REVERTIDA', ?, ?, ?, ?)",
+                (_get_current_version(), fname, ext.lstrip(".").upper(), backup_name, str(err), user["full_name"], now),
+            )
+            conn.commit()
+            conn.close()
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail=f"Falha ao processar atualização (seus dados em {paths['root']} e backup {backup_name} estão intactos): {err}")
 
 
 @app.post("/api/system/updates/{uid}/rollback")
