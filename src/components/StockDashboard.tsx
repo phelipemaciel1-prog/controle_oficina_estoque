@@ -45,8 +45,8 @@ import {
   type StockColumnsAdminConfig,
 } from '../types';
 import type { ServiceOrder } from '../oficina/types';
-import { isWorkshopOrderOpen, normalizeOrderRgForLookup } from '../oficina/utils/orderIntegration';
-import { normalizeOrderRecord } from '../oficina/utils/storageMigration';
+import { getWorkshopOrderRgs } from '../oficina/utils/orderIntegration';
+import { loadOrdersWithMigration, normalizeOrderRecord } from '../oficina/utils/storageMigration';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { BatchFiscalModal } from './BatchFiscalModal';
 import { ColumnConfiguratorModal } from './ColumnConfiguratorModal';
@@ -90,6 +90,7 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   const [error, setError] = useState('');
   const [workshopOrderRgs, setWorkshopOrderRgs] = useState<Set<string>>(new Set());
   const [workshopOrdersError, setWorkshopOrdersError] = useState('');
+  const [workshopOrdersRevision, setWorkshopOrdersRevision] = useState(0);
   const [printMenuOpen, setPrintMenuOpen] = useState(false);
   const [printingPdf, setPrintingPdf] = useState(false);
 
@@ -205,7 +206,19 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   }, [loadEquipments, syncTrigger]);
 
   useEffect(() => {
+    const handleOrdersStorageChange = (event: StorageEvent) => {
+      if (!event.key || event.key.startsWith('c_oficina_orders_')) {
+        setWorkshopOrdersRevision((revision) => revision + 1);
+      }
+    };
+    window.addEventListener('storage', handleOrdersStorageChange);
+    return () => window.removeEventListener('storage', handleOrdersStorageChange);
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
+    const localRgs = getWorkshopOrderRgs(loadOrdersWithMigration([]));
+    setWorkshopOrderRgs(localRgs);
     setWorkshopOrdersError('');
     apiFetch<{ orders: ServiceOrder[] }>('/api/oficina/state')
       .then((state) => {
@@ -216,11 +229,8 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
         const normalizedOrders = state.orders.map((order, index) =>
           normalizeOrderRecord(order, index)
         );
-        const openRgs = normalizedOrders
-          .filter(isWorkshopOrderOpen)
-          .map((order) => normalizeOrderRgForLookup(order.rg))
-          .filter(Boolean);
-        setWorkshopOrderRgs(new Set(openRgs));
+        const serverRgs = getWorkshopOrderRgs(normalizedOrders);
+        setWorkshopOrderRgs(new Set([...localRgs, ...serverRgs]));
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -233,7 +243,7 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [syncTrigger]);
+  }, [syncTrigger, workshopOrdersRevision]);
 
   const dedupeCatalog = useCallback((items: CatalogItem[]) => {
     const seen = new Set<string>();
@@ -1164,9 +1174,9 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
                                       role="img"
                                       aria-label="Equipamento em atendimento na Oficina"
                                       title="Equipamento em atendimento na Oficina"
-                                      className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200"
+                                      className="inline-flex items-center gap-1 rounded-full border border-orange-300 bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-orange-900 dark:border-orange-700 dark:bg-orange-950/60 dark:text-orange-200"
                                     >
-                                      <Cog className="h-3.5 w-3.5" />
+                                      <Cog className="h-4 w-4" />
                                       Oficina
                                     </span>
                                   )}

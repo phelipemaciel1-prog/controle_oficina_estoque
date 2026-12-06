@@ -57,7 +57,24 @@ export function isWorkshopOrderOpen(order: ServiceOrder): boolean {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase();
-  return !/\bCONCLUID[OA]\b/.test(lifecycle);
+  const explicitlyInProgress =
+    /\b(EXECUCAO|ANDAMENTO|REPARO|MANUTENCAO|TESTE|HIGIENIZACAO|PINTURA|AGUARDANDO|ABERTO|ANALISE|REPROCESSO|ORCAMENTO|CHECKLIST|RETORNO|PECAS)\b/.test(
+      lifecycle
+    );
+  return explicitlyInProgress || !/\bCONCLUID[OA]\b/.test(lifecycle);
+}
+
+export function getWorkshopOrderRgs(orders: ServiceOrder[]): Set<string> {
+  const openOrdersWithNumber = orders.filter(
+    (order) =>
+      isWorkshopOrderOpen(order) &&
+      Boolean((order.osOrcamento || '').trim() || (order.osReprocesso || '').trim())
+  );
+  return new Set(
+    openOrdersWithNumber
+      .map((order) => normalizeOrderRgForLookup(order.rg))
+      .filter(Boolean)
+  );
 }
 
 export function findOrderBudgetDuplicates(

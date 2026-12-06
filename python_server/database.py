@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 from auth import hash_password
 from paths import ensure_tec_directories, get_app_base_dir, get_backup_directory, get_bundled_resource_dir
 
-APP_VERSION = "2.7.3"
+APP_VERSION = "2.7.4"
 CURRENT_SCHEMA_VERSION = 2
 
 DEFAULT_USER_COLUMNS = ["cdd", "rg", "logomarca", "modelo", "etiqueta", "status", "condicao", "data_estoque"]
