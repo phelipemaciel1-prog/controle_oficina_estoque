@@ -54,7 +54,9 @@ export function normalizeOrderRecord(
 ): ServiceOrder {
   const record: Record<string, unknown> = { ...raw };
   const normalizedKeys = new Map(
-    Object.keys(record).map((key) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), key])
+    Object.keys(record).map(
+      (key) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), key] as const
+    )
   );
   const value = (key: string): unknown => {
     if (record[key] !== undefined) return record[key];
