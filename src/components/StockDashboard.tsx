@@ -44,8 +44,8 @@ import {
   type EquipmentTagType,
   type StockColumnsAdminConfig,
 } from '../types';
-import { isOrderCompleted, type ServiceOrder } from '../oficina/types';
-import { normalizeOrderRgForLookup } from '../oficina/utils/orderIntegration';
+import type { ServiceOrder } from '../oficina/types';
+import { isWorkshopOrderOpen, normalizeOrderRgForLookup } from '../oficina/utils/orderIntegration';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { BatchFiscalModal } from './BatchFiscalModal';
 import { ColumnConfiguratorModal } from './ColumnConfiguratorModal';
@@ -213,7 +213,7 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
         }
         if (cancelled) return;
         const openRgs = state.orders
-          .filter((order) => !isOrderCompleted(order))
+          .filter(isWorkshopOrderOpen)
           .map((order) => normalizeOrderRgForLookup(order.rg))
           .filter(Boolean);
         setWorkshopOrderRgs(new Set(openRgs));

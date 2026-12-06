@@ -1,7 +1,7 @@
 # Manual de Instalação – ESTOQUE TEC. MOVIMENTAÇÃO (Windows 10 / 11 64-bit)
 
-## Opção 1: Instalador de Um Clique (`EstoqueTec_Setup_v2.7.1.exe` — Recomendado)
-1. Baixe o artefato `ControleEstoqueTEC-Windows-x64` no GitHub Actions ou a versão permanente na aba **Releases** e execute `EstoqueTec_Setup_v2.7.1.exe`.
+## Opção 1: Instalador de Um Clique (`EstoqueTec_Setup_v2.7.2.exe` — Recomendado)
+1. Baixe o artefato `ControleEstoqueTEC-Windows-x64` no GitHub Actions ou a versão permanente na aba **Releases** e execute `EstoqueTec_Setup_v2.7.2.exe`.
 2. No assistente, escolha a pasta dos backups completos; ela será preservada nas próximas atualizações. O instalador também oferece iniciar o servidor com o Windows e cria atalhos na Área de Trabalho e Menu Iniciar.
 3. O servidor inicia oculto em segundo plano; o atalho da Área de Trabalho abre a interface existente sem iniciar uma segunda cópia. O instalador libera as portas **TCP 3000, 3443 (HTTPS), 5000, 8000, 8080 e 8888** no Firewall do Windows.
 4. **Separação dos dados**: o banco SQLite, fotos, anexos da Oficina, PDFs, XMLs, inventários e certificados permanecem em **`C:\TEC_Dados`**. Atualizações substituem somente os arquivos do programa. Backups completos reúnem Estoque e Oficina em um único ZIP.

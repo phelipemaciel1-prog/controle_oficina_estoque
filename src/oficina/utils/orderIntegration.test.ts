@@ -4,6 +4,7 @@ import type { ServiceOrder } from '../types';
 import {
   findOrderBudgetDuplicates,
   getOrderMergeConflicts,
+  isWorkshopOrderOpen,
   mergeDuplicateOrder,
   normalizeOrderRgForLookup,
   orderRgsConflict,
@@ -57,6 +58,11 @@ test('matches stock and workshop RGs when formatting separators differ', () => {
   assert.equal(normalizeOrderRgForLookup(' rg-123.45 '), normalizeOrderRgForLookup('RG 12345'));
   assert.equal(normalizeOrderRgForLookup('RG-001'), 'RG001');
   assert.equal(normalizeOrderRgForLookup(''), '');
+});
+
+test('keeps an explicit in-progress workshop status visible despite a stale completed field', () => {
+  assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUIDO', statusOS: 'EM EXECUÇÃO / REPARO' })), true);
+  assert.equal(isWorkshopOrderOpen(order({ situacaoAtual: 'CONCLUIDO', statusOS: 'ENCERRADA' })), false);
 });
 
 test('previews conflicts and preserves the full source record while filling empty fields', () => {
