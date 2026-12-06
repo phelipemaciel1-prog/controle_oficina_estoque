@@ -1,0 +1,8 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+openpyxl==3.1.5
+xlrd==2.0.1
+python-multipart==0.0.20
+qrcode[pil]==8.0
+cryptography==44.0.0
+pyinstaller==6.11.1

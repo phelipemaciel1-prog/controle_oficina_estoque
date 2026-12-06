@@ -1,0 +1,6 @@
+{
+  "name": "Controle de Estoque TEC",
+  "description": "Sistema completo de controle de estoque, inventário em rede local, conferência de planilhas Log Smart, controle fiscal e geração de executável Windows.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

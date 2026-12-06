@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+TEC/
+tec_paths.json
+__pycache__/
+*.pyc
+release_bundle/
+ControleEstoqueTEC-Windows-x64.zip

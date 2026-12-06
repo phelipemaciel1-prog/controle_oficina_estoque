@@ -1,0 +1,255 @@
+import {
+  ServiceOrder,
+  AppConfig,
+  DEFAULT_CONFIG,
+  INITIAL_PARTS,
+  DEFAULT_FEATURE_TOGGLES,
+  DEFAULT_TECHNICIANS,
+  DEFAULT_REFRIGERATION_CHECKLIST,
+  DEFAULT_QR_LABEL_TYPES,
+} from '../types';
+
+export const ORDERS_STORAGE_KEY = 'c_oficina_orders_v9';
+export const PARTS_STORAGE_KEY = 'c_oficina_parts_v9';
+export const CONFIG_STORAGE_KEY = 'c_oficina_config_v3';
+
+const LEGACY_ORDER_KEYS = [
+  'c_oficina_orders_v9',
+  'c_oficina_orders_v8',
+  'c_oficina_orders_v7',
+  'c_oficina_orders_v6',
+  'c_oficina_orders_v5',
+  'c_oficina_orders_v4',
+  'c_oficina_orders_v3',
+  'c_oficina_orders_v2',
+  'c_oficina_orders_v1',
+  'c_oficina_orders',
+];
+
+const LEGACY_PARTS_KEYS = [
+  'c_oficina_parts_v9',
+  'c_oficina_parts_v8',
+  'c_oficina_parts_v7',
+  'c_oficina_parts_v6',
+  'c_oficina_parts_v5',
+  'c_oficina_parts_v4',
+  'c_oficina_parts_v3',
+  'c_oficina_parts_v2',
+  'c_oficina_parts_v1',
+  'c_oficina_parts',
+];
+
+const LEGACY_CONFIG_KEYS = [
+  'c_oficina_config_v3',
+  'c_oficina_config_v2',
+  'c_oficina_config_v1',
+  'c_oficina_config',
+];
+
+export function normalizeOrderRecord(raw: Partial<ServiceOrder>, idx: number): ServiceOrder {
+  return {
+    id: raw.id || `migrated-${Date.now()}-${idx}`,
+    dataAvaliacao: raw.dataAvaliacao || '',
+    dataFinalizacao: raw.dataFinalizacao || '',
+    cdd: raw.cdd || '',
+    osOrcamento: raw.osOrcamento || '',
+    rg: raw.rg || '',
+    marca: raw.marca || '',
+    modelo: raw.modelo || '',
+    parecerTecnico: raw.parecerTecnico || '',
+    statusChecklist: raw.statusChecklist || '',
+    osReprocesso: raw.osReprocesso || '',
+    statusOS: raw.statusOS || '',
+    pecasObservacao: raw.pecasObservacao || '',
+    referenciaAmbev: raw.referenciaAmbev || '',
+    pecasSelecionadas: Array.isArray(raw.pecasSelecionadas) ? raw.pecasSelecionadas : [],
+    resumoPecas: raw.resumoPecas || '',
+    observacoes: raw.observacoes || '',
+    situacaoAtual: raw.situacaoAtual || 'EM ABERTO',
+    anexos: Array.isArray(raw.anexos) ? raw.anexos : [],
+    tecnicoResponsavel: raw.tecnicoResponsavel || '',
+    checklistTecnico: Array.isArray(raw.checklistTecnico) ? raw.checklistTecnico : [],
+    temperaturaFinal: raw.temperaturaFinal || '',
+    historico: Array.isArray(raw.historico) ? raw.historico : [],
+    estoqueBaixado: Array.isArray(raw.estoqueBaixado) ? raw.estoqueBaixado : [],
+    stockOrigin: Boolean(raw.stockOrigin),
+    stockCondicao: raw.stockCondicao || '',
+  };
+}
+
+export function mergeWithDefaultConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
+  if (!raw) return DEFAULT_CONFIG;
+  return {
+    ...DEFAULT_CONFIG,
+    ...raw,
+    cdds: Array.isArray(raw.cdds) && raw.cdds.length > 0 ? raw.cdds : DEFAULT_CONFIG.cdds,
+    pareceres:
+      Array.isArray(raw.pareceres) && raw.pareceres.length > 0
+        ? raw.pareceres
+        : DEFAULT_CONFIG.pareceres,
+    statusList:
+      Array.isArray(raw.statusList) && raw.statusList.length > 0
+        ? raw.statusList
+        : DEFAULT_CONFIG.statusList,
+    statusChecklistList:
+      Array.isArray(raw.statusChecklistList) && raw.statusChecklistList.length > 0
+        ? raw.statusChecklistList
+        : DEFAULT_CONFIG.statusChecklistList,
+    situacoes:
+      Array.isArray(raw.situacoes) && raw.situacoes.length > 0
+        ? raw.situacoes
+        : DEFAULT_CONFIG.situacoes,
+    marcas: Array.isArray(raw.marcas) && raw.marcas.length > 0 ? raw.marcas : DEFAULT_CONFIG.marcas,
+    modelos:
+      Array.isArray(raw.modelos) && raw.modelos.length > 0 ? raw.modelos : DEFAULT_CONFIG.modelos,
+    tituloSistema: raw.tituloSistema || DEFAULT_CONFIG.tituloSistema,
+    subtituloSistema:
+      !raw.subtituloSistema ||
+      raw.subtituloSistema === 'Gestão de Ordens de Serviço & Catálogo de Peças Ambev'
+        ? DEFAULT_CONFIG.subtituloSistema
+        : raw.subtituloSistema,
+    bloquearOsDuplicada:
+      typeof raw.bloquearOsDuplicada === 'boolean'
+        ? raw.bloquearOsDuplicada
+        : DEFAULT_CONFIG.bloquearOsDuplicada,
+    itensPorPaginaPadrao: raw.itensPorPaginaPadrao || DEFAULT_CONFIG.itensPorPaginaPadrao,
+    customLogo: raw.customLogo || '',
+    themeColors: {
+      ...DEFAULT_CONFIG.themeColors!,
+      ...(raw.themeColors || {}),
+    },
+    situationColors: {
+      ...DEFAULT_CONFIG.situationColors!,
+      ...(raw.situationColors || {}),
+    },
+    tableZoom:
+      typeof raw.tableZoom === 'number' && raw.tableZoom >= 60 && raw.tableZoom <= 150
+        ? raw.tableZoom
+        : DEFAULT_CONFIG.tableZoom,
+    features: {
+      ...DEFAULT_FEATURE_TOGGLES,
+      ...(raw.features || {}),
+    },
+    slaWarningDays:
+      typeof raw.slaWarningDays === 'number' && raw.slaWarningDays >= 1
+        ? raw.slaWarningDays
+        : DEFAULT_CONFIG.slaWarningDays,
+    slaCriticalDays:
+      typeof raw.slaCriticalDays === 'number' && raw.slaCriticalDays >= 1
+        ? raw.slaCriticalDays
+        : DEFAULT_CONFIG.slaCriticalDays,
+    warrantyAlertDays:
+      typeof raw.warrantyAlertDays === 'number' && raw.warrantyAlertDays >= 1
+        ? raw.warrantyAlertDays
+        : DEFAULT_CONFIG.warrantyAlertDays,
+    technicians:
+      Array.isArray(raw.technicians) && raw.technicians.length > 0
+        ? raw.technicians
+        : DEFAULT_TECHNICIANS,
+    refrigerationChecklistItems:
+      Array.isArray(raw.refrigerationChecklistItems) && raw.refrigerationChecklistItems.length > 0
+        ? raw.refrigerationChecklistItems
+        : DEFAULT_REFRIGERATION_CHECKLIST,
+    qrLabelTypes:
+      Array.isArray(raw.qrLabelTypes) && raw.qrLabelTypes.length > 0
+        ? raw.qrLabelTypes
+        : DEFAULT_QR_LABEL_TYPES,
+    partsStock:
+      raw.partsStock && typeof raw.partsStock === 'object' ? raw.partsStock : {},
+    autoDeductPartsStock:
+      typeof raw.autoDeductPartsStock === 'boolean'
+        ? raw.autoDeductPartsStock
+        : DEFAULT_CONFIG.autoDeductPartsStock,
+    backupReminderDays:
+      typeof raw.backupReminderDays === 'number' && raw.backupReminderDays >= 1
+        ? raw.backupReminderDays
+        : DEFAULT_CONFIG.backupReminderDays,
+    whatsappIncludeExtraDetails:
+      raw.whatsappCleanFormatMigrated && typeof raw.whatsappIncludeExtraDetails === 'boolean'
+        ? raw.whatsappIncludeExtraDetails
+        : false,
+    whatsappCleanFormatMigrated: true,
+    lastManualBackupAt: raw.lastManualBackupAt || '',
+  };
+}
+
+export function loadOrdersWithMigration(fallbackOrders: ServiceOrder[]): ServiceOrder[] {
+  for (const key of LEGACY_ORDER_KEYS) {
+    try {
+      const saved = localStorage.getItem(key);
+      if (!saved) continue;
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((item, idx) => normalizeOrderRecord(item, idx));
+      }
+    } catch {
+      // continue scanning
+    }
+  }
+  return fallbackOrders;
+}
+
+export function loadPartsWithMigration(): string[] {
+  for (const key of LEGACY_PARTS_KEYS) {
+    try {
+      const saved = localStorage.getItem(key);
+      if (!saved) continue;
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    } catch {
+      // continue scanning
+    }
+  }
+  return INITIAL_PARTS;
+}
+
+export function loadConfigWithMigration(): AppConfig {
+  for (const key of LEGACY_CONFIG_KEYS) {
+    try {
+      const saved = localStorage.getItem(key);
+      if (!saved) continue;
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed === 'object') {
+        return mergeWithDefaultConfig(parsed);
+      }
+    } catch {
+      // continue scanning
+    }
+  }
+  return DEFAULT_CONFIG;
+}
+
+export interface LegacySnapshotFound {
+  sourceKey: string;
+  orders: ServiceOrder[];
+}
+
+export function scanAllLegacyOrdersInStorage(): LegacySnapshotFound[] {
+  const found: LegacySnapshotFound[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (key.includes('order') && key !== ORDERS_STORAGE_KEY) {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            found.push({
+              sourceKey: key,
+              orders: parsed.map((o, idx) => normalizeOrderRecord(o, idx)),
+            });
+          }
+        } catch {
+          // skip
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return found;
+}

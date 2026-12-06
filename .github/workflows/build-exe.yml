@@ -1,0 +1,81 @@
+name: Build ESTOQUE TEC. MOVIMENTAÇÃO (Windows x64 EXE + Setup.exe)
+
+on:
+  push:
+    branches: ["main", "master"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Instalar dependências Frontend e gerar build
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund
+          npm run build
+
+      - name: Configurar Python 3.11 (64-bit)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: "x64"
+
+      - name: Instalar dependências Python + PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r python_server/requirements.txt
+
+      - name: Gerar ControleEstoqueTEC.exe com PyInstaller
+        run: |
+          pyinstaller --clean --noconfirm python_server/TEC.spec
+
+      - name: Montar pacote portátil Windows 10/11 64-bit (.zip)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release_bundle | Out-Null
+          Copy-Item dist/ControleEstoqueTEC.exe release_bundle/ControleEstoqueTEC.exe
+          Copy-Item windows_scripts/*.bat release_bundle/
+          Copy-Item -Recurse docs release_bundle/docs
+          @{ version = "2.6.0"; builtAt = (Get-Date).ToString("o") } | ConvertTo-Json | Set-Content release_bundle/manifest.json -Encoding UTF8
+          Compress-Archive -Path release_bundle/* -DestinationPath ControleEstoqueTEC-Windows-x64.zip -Force
+
+      - name: Compilar Instalador de Um Clique (Setup.exe via Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "windows_scripts\tec_setup.iss"
+
+      - name: Publicar Artefatos para Download
+        uses: actions/upload-artifact@v4
+        with:
+          name: ControleEstoqueTEC-Windows-x64
+          path: |
+            dist/ControleEstoqueTEC.exe
+            ControleEstoqueTEC-Windows-x64.zip
+            dist_installer/*Setup*.exe
+          retention-days: 90
+
+      - name: Criar GitHub Release (quando houver tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ControleEstoqueTEC.exe
+            ControleEstoqueTEC-Windows-x64.zip
+            dist_installer/*Setup*.exe
