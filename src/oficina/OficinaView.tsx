@@ -38,6 +38,8 @@ import {
 import {
   fetchServerSyncState,
   pushServerSyncState,
+  shouldApplyServerWorkshopState,
+  shouldForceInitialWorkshopSync,
   type StockMaintenanceEquipment,
   syncStockConditionFromOficina,
   syncTechnicianParecerToServer,
@@ -140,6 +142,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
   } | null>(null);
 
   const isApplyingRemoteRef = useRef(false);
+  const initialSyncStartedRef = useRef(false);
   const lastServerUpdatedAtRef = useRef<number>((() => {
     try {
       return Number(localStorage.getItem(SYNC_TS_KEY) || '0') || 0;
@@ -261,7 +264,11 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
           return;
         }
 
-        const serverChanged = srv.updatedAt > lastServerUpdatedAtRef.current || force;
+        const serverChanged = shouldApplyServerWorkshopState(
+          srv.updatedAt,
+          lastServerUpdatedAtRef.current,
+          force
+        );
         const baseOrders = serverChanged
           ? (srv.orders || []).map((o, idx) => normalizeOrderRecord(o, idx))
           : workingOrders;
@@ -299,7 +306,12 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
   );
 
   useEffect(() => {
-    syncFromServer(true);
+    const forceInitialSync = shouldForceInitialWorkshopSync(
+      initialSyncStartedRef.current,
+      latestStateRef.current.orders.length
+    );
+    initialSyncStartedRef.current = true;
+    void syncFromServer(forceInitialSync);
   }, [syncFromServer, syncTrigger]);
 
   // Persist locally & debounce push to shared server

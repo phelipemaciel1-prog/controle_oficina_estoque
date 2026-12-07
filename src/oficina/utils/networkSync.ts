@@ -52,6 +52,21 @@ export interface ServerAttachmentListItem {
   uploaded_by?: string;
 }
 
+export function shouldApplyServerWorkshopState(
+  serverUpdatedAt: number,
+  lastServerUpdatedAt: number,
+  force = false
+): boolean {
+  return force || serverUpdatedAt > lastServerUpdatedAt;
+}
+
+export function shouldForceInitialWorkshopSync(
+  initialSyncStarted: boolean,
+  localOrdersCount: number
+): boolean {
+  return !initialSyncStarted && localOrdersCount === 0;
+}
+
 export async function fetchServerSyncState(): Promise<ServerSyncState | null> {
   try {
     return await apiFetch<ServerSyncState>('/api/oficina/state');
