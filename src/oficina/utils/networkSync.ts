@@ -66,6 +66,27 @@ export function shouldForceInitialWorkshopSync(
   return !initialSyncStarted && localOrdersCount === 0;
 }
 
+export function shouldSeedUninitializedWorkshopServer(
+  localOrdersCount: number,
+  localPartsCount: number
+): boolean {
+  return localOrdersCount > 0 || localPartsCount > 0;
+}
+
+export function shouldPreserveLocalWorkshopOrders(
+  localOrdersCount: number,
+  serverOrdersCount: number
+): boolean {
+  return localOrdersCount > 0 && serverOrdersCount === 0;
+}
+
+export function shouldAutoPushWorkshopState(
+  initialSyncCompleted: boolean,
+  canEdit: boolean
+): boolean {
+  return initialSyncCompleted && canEdit;
+}
+
 export async function fetchServerSyncState(): Promise<ServerSyncState | null> {
   try {
     return await apiFetch<ServerSyncState>('/api/oficina/state');

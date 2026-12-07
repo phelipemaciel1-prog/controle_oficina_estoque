@@ -39,7 +39,10 @@ import {
   fetchServerSyncState,
   pushServerSyncState,
   shouldApplyServerWorkshopState,
+  shouldAutoPushWorkshopState,
   shouldForceInitialWorkshopSync,
+  shouldPreserveLocalWorkshopOrders,
+  shouldSeedUninitializedWorkshopServer,
   type StockMaintenanceEquipment,
   syncStockConditionFromOficina,
   syncTechnicianParecerToServer,
@@ -143,6 +146,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
 
   const isApplyingRemoteRef = useRef(false);
   const initialSyncStartedRef = useRef(false);
+  const initialSyncCompletedRef = useRef(false);
   const lastServerUpdatedAtRef = useRef<number>((() => {
     try {
       return Number(localStorage.getItem(SYNC_TS_KEY) || '0') || 0;
@@ -246,7 +250,10 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
             setConfig(workingConfig);
           }
 
-          if (canEdit) {
+          if (
+            canEdit &&
+            shouldSeedUninitializedWorkshopServer(workingOrders.length, workingParts.length)
+          ) {
             const pushed = await pushServerSyncState({
               orders: workingOrders,
               parts: workingParts,
@@ -261,15 +268,38 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
               }
             }
           }
+          initialSyncCompletedRef.current = true;
           return;
         }
 
-        const serverChanged = shouldApplyServerWorkshopState(
-          srv.updatedAt,
-          lastServerUpdatedAtRef.current
-        ) || (allowInitialSnapshot && srv.initialized);
+        const serverOrders = Array.isArray(srv.orders) ? srv.orders : [];
+        const preserveLocalOrders = shouldPreserveLocalWorkshopOrders(
+          workingOrders.length,
+          serverOrders.length
+        );
+        const serverChanged =
+          !preserveLocalOrders &&
+          (shouldApplyServerWorkshopState(srv.updatedAt, lastServerUpdatedAtRef.current) ||
+            (allowInitialSnapshot && srv.initialized));
+
+        if (preserveLocalOrders && canEdit) {
+          const pushed = await pushServerSyncState({
+            orders: workingOrders,
+            parts: workingParts,
+            config: workingConfig,
+          });
+          if (pushed?.ok) {
+            lastServerUpdatedAtRef.current = pushed.updatedAt;
+            try {
+              localStorage.setItem(SYNC_TS_KEY, String(pushed.updatedAt));
+            } catch {
+              // ignore
+            }
+          }
+        }
+
         const baseOrders = serverChanged
-          ? (srv.orders || []).map((o, idx) => normalizeOrderRecord(o, idx))
+          ? serverOrders.map((o, idx) => normalizeOrderRecord(o, idx))
           : workingOrders;
         const baseParts =
           serverChanged && Array.isArray(srv.parts) && srv.parts.length > 0 ? srv.parts : workingParts;
@@ -297,6 +327,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
             // ignore
           }
         }
+        initialSyncCompletedRef.current = true;
       } finally {
         setIsSyncing(false);
       }
@@ -330,7 +361,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
       return;
     }
 
-    if (!canEdit) return;
+    if (!shouldAutoPushWorkshopState(initialSyncCompletedRef.current, canEdit)) return;
 
     if (pushTimerRef.current !== null) {
       window.clearTimeout(pushTimerRef.current);
