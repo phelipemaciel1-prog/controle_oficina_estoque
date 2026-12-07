@@ -54,10 +54,9 @@ export interface ServerAttachmentListItem {
 
 export function shouldApplyServerWorkshopState(
   serverUpdatedAt: number,
-  lastServerUpdatedAt: number,
-  force = false
+  lastServerUpdatedAt: number
 ): boolean {
-  return force || serverUpdatedAt > lastServerUpdatedAt;
+  return serverUpdatedAt > lastServerUpdatedAt;
 }
 
 export function shouldForceInitialWorkshopSync(

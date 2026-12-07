@@ -6,9 +6,9 @@ test('does not replace local workshop data when an unrelated event leaves the se
   assert.equal(shouldApplyServerWorkshopState(120, 120), false);
 });
 
-test('applies newer server workshop data and permits the initial forced sync', () => {
+test('applies server workshop data only when its version advances', () => {
   assert.equal(shouldApplyServerWorkshopState(121, 120), true);
-  assert.equal(shouldApplyServerWorkshopState(120, 120, true), true);
+  assert.equal(shouldApplyServerWorkshopState(120, 120), false);
 });
 
 test('does not force initial sync over locally stored workshop orders', () => {

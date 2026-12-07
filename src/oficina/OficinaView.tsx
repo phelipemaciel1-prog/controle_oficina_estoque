@@ -215,8 +215,8 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
   }, [focusedRg, orders]);
 
   const syncFromServer = useCallback(
-    async (force = false) => {
-      if (!force && pushTimerRef.current !== null) return;
+    async (allowInitialSnapshot = false) => {
+      if (pushTimerRef.current !== null) return;
       setIsSyncing(true);
       try {
         const srv = await fetchServerSyncState();
@@ -266,9 +266,8 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
 
         const serverChanged = shouldApplyServerWorkshopState(
           srv.updatedAt,
-          lastServerUpdatedAtRef.current,
-          force
-        );
+          lastServerUpdatedAtRef.current
+        ) || (allowInitialSnapshot && srv.initialized);
         const baseOrders = serverChanged
           ? (srv.orders || []).map((o, idx) => normalizeOrderRecord(o, idx))
           : workingOrders;
@@ -879,7 +878,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
     if (res?.ok) {
       setToastMsg(`RG ${res.rg} atualizado no Estoque para "${res.condicao}" (${res.status}).`);
       onStockUpdated();
-      await syncFromServer(true);
+      await syncFromServer();
     }
     setStockConcludePrompt(null);
   };
@@ -1186,7 +1185,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
             <button
               type="button"
               disabled={isSyncing}
-              onClick={() => syncFromServer(true)}
+              onClick={() => syncFromServer()}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -1371,7 +1370,7 @@ export const OficinaView: React.FC<OficinaViewProps> = ({
             catalogs={catalogs}
             stockMaintenanceEquipments={stockMaintWithoutOs}
             onSaveOrder={handleSaveOrder}
-            onRefresh={() => syncFromServer(true)}
+            onRefresh={() => syncFromServer()}
             onExitToFullView={isTechnicianRole ? undefined : () => setIsMobileTechMode(false)}
           />
         </div>
